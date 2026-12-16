@@ -109,7 +109,20 @@ static int inputs(u8 delay)
 	}
 	fclose(trace);
 	printf("lab: %u input frames, %u opponent input changes\n", frame - 1, changed);
-	return frame != 361 || !changed;
+	if (frame != 361 || !changed)
+		return 1;
+	/* Probe the transition with a synthetic end report. The Dolphin bot
+	 * is still in game one, so this only tests the client command gate. */
+	u8 report[369] = {0xBD}, ban[] = {0xC0, 1, 0, 0, 31, 0};
+	u8 stadium[15] = {0xBF, 0, 3, 1, 8, 0, 1, 2, 0};
+	puts("lab: testing in-game rejection");
+	command(ban, sizeof(ban));
+	command(stadium, sizeof(stadium));
+	command(report, sizeof(report));
+	puts("lab: testing post-game acceptance");
+	command(ban, sizeof(ban));
+	command(stadium, sizeof(stadium));
+	return 0;
 }
 
 static int start_game(u8 stage, u8 mario_color)
@@ -191,6 +204,19 @@ int main(int argc, char **argv)
 		return 1;
 	}
 	u8 mode = !strcmp(argv[2], "ranked") ? SO_MODE_RANKED : SO_MODE_UNRANKED;
+	/* Like SlippiCSS, request the profile before matchmaking. */
+	if (mode == SO_MODE_RANKED) {
+		const u8 expected[16] = {1, 1, 8, 0x44, 0xc1, 0xc0, 0, 0, 0, 0, 20};
+		u8 request = 0xe3, rank[16];
+		command(&request, 1);
+		so_exi_read(rank, sizeof(rank));
+		so_exi_after_ack();
+		if (memcmp(rank, expected, sizeof(rank))) {
+			puts("lab: invalid sample rank response");
+			return 1;
+		}
+		puts("lab: sample rank Gold 2, rating 1550, no changes");
+	}
 	u8 lock[] = {0xB5, 0, 2, 0, 1, 0, 0, 3, mode, 0}; /* Fox */
 	u8 search[20] = {0xB4, mode}, poll = 0xB3, state[1030];
 	command(lock, sizeof(lock));

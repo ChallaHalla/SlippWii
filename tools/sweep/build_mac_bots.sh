@@ -16,4 +16,6 @@ echo "{\"rounds\":[[$i,255]],\"mode\":1,\"seed\":$i}" >/tmp/plan.json
 python3 sweep/build_autoplay.py --plan /tmp/plan.json --out /out/unranked$i
 sed -i "s/mode\":1/mode\":0/" /tmp/plan.json
 python3 sweep/build_autoplay.py --plan /tmp/plan.json --out /out/ranked$i
-done'
+done
+echo "{\"rounds\":[[1,255]],\"mode\":1,\"seed\":1,\"idle_rounds\":1}" >/tmp/plan.json
+python3 sweep/build_autoplay.py --plan /tmp/plan.json --out /out/idle1'

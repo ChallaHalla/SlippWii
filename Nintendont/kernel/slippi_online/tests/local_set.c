@@ -2,6 +2,7 @@
  * can switch its private singleton and deliver packets without an IOS socket. */
 #include <assert.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include "../so_netplay.c"
 
 static Netplay players[2];
@@ -121,6 +122,9 @@ static void play_set(const char *winners, int expected)
 		assert(!report(&set, game, winner, 1 - winner));
 		assert(report(&set, game, winner, winner));
 		assert(!report(&set, game, winner, winner));
+		if (getenv("SO_SET_TRACE"))
+			printf("game %d %d %d %d %d %d\n", game, pick + 1, wire[4],
+				winner + 1, set.wins[0], set.wins[1]);
 	}
 	assert(set.wins[expected] == 2 && set.wins[1-expected] == set.games - 2);
 	assert(!report(&set, set.games + 1, 0, 0));

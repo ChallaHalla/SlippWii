@@ -875,6 +875,12 @@ void so_client_find_match(const SoSearch *search)
 	/* Only the Mac test peer links this dummy-account and loopback check. */
 	extern int mac_lab_account(void);
 	refused = refused && !mac_lab_account();
+#elif defined(SO_WII_LOBBY)
+	/* The isolated lab build has a fixed private address and dummy identity. */
+	refused = (search->mode != SO_MODE_RANKED && search->mode != SO_MODE_UNRANKED) ||
+		strcmp(c.config.mm_url, LAB_URL) || c.config.test_mm_addr ||
+		strcmp(c.user.uid, "local-test-uid-p2") || strcmp(c.user.play_key, "dummy-2") ||
+		strcmp(c.user.connect_code, "LAB#002");
 #endif
 	if (c.state != SO_CLIENT_OFF && refused) {
 		/* SlippWii does not play Ranked (Slippi's protected mode; its set

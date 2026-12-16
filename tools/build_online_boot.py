@@ -193,7 +193,8 @@ def main():
             continue
         reporter += c2(hook, assemble(ROOT / 'tools/ppc/text_report.s', KIND=kind))
     if not args.no_delay_buttons:
-        css_delay, _ = pic_code.build(ROOT / 'tools/css_delay/glue.s', [ROOT / 'tools/css_delay/css_delay.c'])
+        css_delay, _ = pic_code.build(ROOT / 'tools/css_delay/glue.s', [ROOT / 'tools/css_delay/css_delay.c'],
+                                     defines=['LAB_RANK_DISPLAY'] if args.show_ranked else [])
         reporter += c2(CSS_DELAY_HOOK, bytes(css_delay))
     reporter += c2(ONLINE_MENU_HOOK, assemble(ROOT / 'tools/ppc/online_menu.s', SHOW_RANKED=int(args.show_ranked)))
     reporter += c2(EXIT_HOOK, assemble(ROOT / 'tools/ppc/exit.s', TEST=int(args.test_exit)))

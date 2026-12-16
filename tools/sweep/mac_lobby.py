@@ -11,6 +11,7 @@ import tempfile
 from pathlib import Path
 
 from websockets.asyncio.server import serve
+from websockets.exceptions import ConnectionClosed
 
 HOME = Path.home()
 LAB = Path(__file__).resolve().parents[2] / "build/mac"
@@ -30,12 +31,43 @@ mode = 0 if "--ranked" in sys.argv else 1
 label = "unranked" if mode else "ranked"
 mixed = "--wii-client" in sys.argv
 if mixed:
-    accounts[1]["displayName"] = "SlippWii"
-players = {}
-ready = asyncio.Event()
+    accounts[1]["displayName"] = "SlippWii Lab"
 
 
-async def queue(ws):
+class Match:
+    def __init__(self, number=1):
+        self.number = number
+        self.players = {}
+        self.ready = asyncio.Event()
+        self.cancelled = False
+
+    def cancel(self):
+        if not self.ready.is_set():
+            self.cancelled = True
+            self.ready.set()
+
+    async def wait_for_pair(self, ws):
+        # A Wii cancellation can close the socket while Dolphin is booting.
+        # After pairing, normal clients also close the queue to play over UDP.
+        paired = asyncio.create_task(self.ready.wait())
+        closed = asyncio.create_task(ws.wait_closed())
+        try:
+            await asyncio.wait(
+                (paired, closed), timeout=30, return_when=asyncio.FIRST_COMPLETED
+            )
+            self.cancel()
+        finally:
+            paired.cancel()
+            closed.cancel()
+            await asyncio.gather(paired, closed, return_exceptions=True)
+        return not self.cancelled
+
+
+default_match = Match()
+
+
+async def queue(ws, *, seat=None, endpoints=None, joined=None, match=default_match):
+    players, ready = match.players, match.ready
     msg = json.loads(await asyncio.wait_for(ws.recv(), 12))
     if msg.get("type") != "join" or msg["search"]["mode"] != mode:
         print("Unexpected search type or mode", flush=True)
@@ -50,20 +82,39 @@ async def queue(ws):
         ),
         None,
     )
-    if i is None or i in players or msg["port"] != 41101 + i:
+    if (
+        i is None
+        or (seat is not None and seat != i)
+        or match.cancelled
+        or i in players
+        or msg["port"] != 41101 + i
+    ):
         print("Rejected unexpected account or port", flush=True)
         return
-    await ws.send(
-        json.dumps({"type": "joined", "ticketId": f"test-{i}", "token": f"local-{i}"})
-    )
+    try:
+        await ws.send(
+            json.dumps(
+                {"type": "joined", "ticketId": f"test-{i}", "token": f"local-{i}"}
+            )
+        )
+    except ConnectionClosed:
+        # A search can end while the previous set is saving diagnostics.
+        # No seat has been assigned yet, so leave this match open.
+        print(f"P{i + 1} left before queue acknowledgement", flush=True)
+        return
     print(f"P{i + 1} joined local queue", flush=True)
     players[i] = ws
+    if joined is not None:
+        joined.set()
     if len(players) == 2:
         ready.set()
-    await asyncio.wait_for(ready.wait(), 30)
+    if not await match.wait_for_pair(ws):
+        return
     participants = []
     for j, a in enumerate(accounts):
         addr = f"127.0.0.1:{41101 + j}"
+        if endpoints:
+            addr = endpoints[j]
         participants.append(
             {
                 "uid": a["uid"],
@@ -81,10 +132,11 @@ async def queue(ws):
         json.dumps(
             {
                 "type": "match",
-                "matchId": f"mode.{label}-lab-1",
+                "matchId": f"mode.{label}-lab-{match.number}",
                 "isHost": i == 0,
                 "players": participants,
-                "stages": [3, 8, 28, 31, 32],
+                # Ranked validates the final counterpick against this list.
+                "stages": [2, 3, 8, 28, 31, 32] if mode == 0 else [3, 8, 28, 31, 32],
             }
         )
     )
@@ -117,7 +169,7 @@ def launch_peer(port, run):
         )
 
 
-def launch(i, port, run):
+def launch(i, port, run, *, idle=False):
     if mixed and i == 1:
         return launch_peer(port, run)
     user = run / f"P{i + 1}/User"
@@ -152,7 +204,8 @@ ConfirmStop = False
     (user / "Config/Logger.ini").write_text(
         "[Options]\nWriteToFile = True\nVerbosity = 4\n[Logs]\nSLIPPI_ONLINE = True\n"
     )
-    bot = (LAB / f"bots/{label}{i + 1}.gecko.txt").read_text()
+    bot_name = "idle" if idle else label
+    bot = (LAB / f"bots/{bot_name}{i + 1}.gecko.txt").read_text()
     enabled = "".join(
         s.split(" [")[0] + "\n" for s in bot.splitlines() if s.startswith("$")
     )
@@ -311,6 +364,19 @@ def verify(run, mode):
                 raise SystemExit("Dolphin did not reach frame 360")
             print("Four stage strikes verified.")
             verify_game(run, wii)
+            _, before, probe = wii.partition(b"lab: testing in-game rejection")
+            playing, after, between = probe.partition(
+                b"lab: testing post-game acceptance"
+            )
+            if not before or not after:
+                raise SystemExit("Missing transition probe. Rebuild the Mac peer.")
+            for marker in (
+                b"lab: sent step 1, stages 31/0",
+                b"lab: final stage 3, characters 8/2",
+            ):
+                if marker in playing or between.count(marker) != 1:
+                    raise SystemExit("Unexpected stage action across the game report")
+            print("Ban and Stadium selection gated by a simulated end report.")
         print("SlippWii and Dolphin exchanged selections.")
         return
     for player in ("P1", "P2"):

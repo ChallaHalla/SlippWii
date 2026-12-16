@@ -197,7 +197,15 @@ static void install_motor(u32 motor)
  * stops at world y -22) and in a CRT's overscan. */
 static float rows_y(Ui *u)
 {
-	return rd8(0x804D6640) == 2 ? u->y_direct : u->y_other;
+	u8 mode = rd8(0x804D6640);
+#ifdef LAB_RANK_DISPLAY
+	/* Reserve another 65 text units for the native rank panel. The
+	 * switches centre at y=216, inside the hand's limit of 220.
+	 * Both drawing and hit testing start from this origin. */
+	if (mode == 0)
+		return u->y_other + u->y_other;
+#endif
+	return mode == 2 ? u->y_direct : u->y_other;
 }
 
 static float switches_y(Ui *u)

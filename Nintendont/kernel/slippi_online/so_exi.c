@@ -109,7 +109,7 @@ enum { MM_IDLE = 0, MM_INITIALIZING = 1, MM_MATCHMAKING = 2, MM_OPPONENT_CONNECT
 #define TXB_SIZE_NEXT 28
 #define RXB_SIZE_364 297
 #define RXB_SIZE_NEXT 559
-#if defined(__APPLE__) && defined(SO_MAC_LOBBY)
+#if (defined(__APPLE__) && defined(SO_MAC_LOBBY)) || defined(SO_WII_LOBBY)
 #define LAB_PREP 1
 #endif
 #define MSRB_SIZE_364 962
@@ -251,6 +251,7 @@ static struct {
 	int answer_read_main;	/* the main thread's last command's answer has been read */
 
 #ifdef LAB_PREP
+	u8 lab_between_games;
 	u8 overwrite[14]; /* stage (zero while inactive), then four optional character choices */
 #endif
 	SoSelections local_sel;	/* local_selections */
@@ -471,6 +472,7 @@ static int client_up(void)
 static void cleanup(void)
 {
 #ifdef LAB_PREP
+	x.lab_between_games = 0;
 	memset(x.overwrite, 0, sizeof(x.overwrite));
 #endif
 	if (client_up())
@@ -2191,6 +2193,7 @@ static void on_online_inputs(const u8 *p)
 		so_client_lock();
 		so_np_start_game();
 #ifdef LAB_PREP
+		x.lab_between_games = 0;
 		memset(x.overwrite, 0, sizeof(x.overwrite));
 #endif
 		so_client_unlock();
@@ -2900,6 +2903,7 @@ static void on_find_opponent(const u8 *p)
 		remember_code(search.mode == SO_MODE_TEAMS, search.connect_code, len);
 	x.mode = search.mode;
 #ifdef LAB_PREP
+	x.lab_between_games = 0;
 	memset(x.overwrite, 0, sizeof(x.overwrite));
 #endif
 	x.have_client = 0;
@@ -3319,19 +3323,20 @@ static int unstash_for(u32 len)
 }
 
 #ifdef LAB_PREP
-/* First-game preparation for the loopback peer only. No skipped steps
- * or disconnect recovery are simulated in this fixture. */
+/* A report opens the next stage selection. Keep last_frame intact as the
+ * game still polls inputs after reporting, before the next frame one. */
 static void lab_prepare(const u8 *p, u32 len)
 {
 	u8 *reply = p[0] == CMD_GP_FETCH_STEP ? answer(6) : NULL;
 	if (len != (u32)payload_size(p[0]) + 1 || x.mode != SO_MODE_RANKED ||
-	    !x.have_client || x.last_frame || so_client_state() != SO_CLIENT_CONNECTED)
+	    !x.have_client || (x.last_frame && !x.lab_between_games) || so_client_state() != SO_CLIENT_CONNECTED)
 		return;
 	so_client_lock();
 	if (so_np_status() == SO_NP_CONNECTED && so_np_remote_count() == 1) {
 		if (p[0] == CMD_GP_COMPLETE_STEP) {
 			SoGamePrepStep step = {p[1], p[2], p[3], {p[4], p[5]}};
 			so_np_send_game_prep_step(&step);
+			so_log("lab: sent step %u, stages %u/%u", p[1], p[4], p[5]);
 		} else if (reply) {
 			SoGamePrepStep step;
 			if (so_np_game_prep_results(p[1], &step) == 0) {
@@ -3341,11 +3346,14 @@ static void lab_prepare(const u8 *p, u32 len)
 				memcpy(reply + 4, step.stage_selections, 2);
 			}
 		} else if (p[0] == CMD_OVERWRITE_SELECTIONS) {
-			/* Game 1 starters differ from the random pool in the match reply. */
+			/* Stadium is a counterpick after the opener. */
 			u16 stage = so_get_u16(p + 1);
-			if ((stage == 2 || stage == 8 || stage == 28 || stage == 31 || stage == 32) &&
-			    (!p[3] || p[4] < 26) && (!p[6] || p[7] < 26) && !p[9] && !p[12])
+			if ((stage == 2 || (x.lab_between_games && stage == 3) || stage == 8 ||
+			     stage == 28 || stage == 31 || stage == 32) &&
+			    (!p[3] || p[4] < 26) && (!p[6] || p[7] < 26) && !p[9] && !p[12]) {
 				memcpy(x.overwrite, p + 1, sizeof(x.overwrite));
+				so_log("lab: final stage %u, characters %u/%u", stage, p[4], p[7]);
+			}
 		}
 	}
 	so_client_unlock();
@@ -3706,9 +3714,26 @@ void so_exi_write(const u8 *request, u32 dma_len)
 		on_premade_text(request, cmd == CMD_PREMADE_TEXT_LOAD);
 		break;
 	case CMD_GET_RANK:
+#ifdef LAB_PREP
+		/* SlippiCSS reads this before a search sets x.mode. Only the
+		 * private Lab client has a sample profile. No opponent or delta. */
+		{
+			u8 *rank = answer(16);
+			rank[0] = 1;  /* show local rank */
+			rank[1] = 1;  /* fetched */
+			rank[2] = 8;  /* Gold 2 */
+			so_put_u32(rank + 3, 0x44c1c000u); /* 1550.0f */
+			so_put_u32(rank + 7, 20); /* past placements */
+		}
+#else
 		answer(16)[1] = 1;	/* hidden, fetched, unranked */
+#endif
 		break;
 	case CMD_REPORT_GAME:
+#ifdef LAB_PREP
+		if (x.mode == SO_MODE_RANKED && x.have_client && x.last_frame && dma_len == 369)
+			x.lab_between_games = 1;
+#endif
 		if (!x.game.reported)
 			log_game(1);	/* the game is over */
 		x.pf_game_over = 1;
