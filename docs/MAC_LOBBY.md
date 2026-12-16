@@ -49,9 +49,19 @@ and a Mac-only build flag. The normal Wii build still refuses Ranked.
 
 The driver sends 0xB5 and 0xB4 as Fox and polls 0xB3 for the ready flags,
 ports and match ID. Both tests require Dolphin to log the connection and
-opponent selection. Ranked also requires game_setup_1 and four distinct
-stage strikes. For this test only, the driver calls the netplay preparation
-functions directly. It receives steps 0, 2 and 4 from Dolphin, and sends 1
-and 3. It ends after stage selection. There is no Melee instance on P2 and
-no claim of synchronized gameplay or reporting. The next step is to drive
-preparation through the game's EXI commands and apply the final selections.
+opponent selection. The Ranked test continues through the first 360 input
+frames. It reads setup steps 0, 2 and 4 through 0xC1 and sends steps 1 and 3
+through 0xC0. The driver checks a partial overwrite and a short write, applies
+the final stage and characters through 0xBF, and reads 0xB3 twice. To try
+different strikes, prefix the Ranked command with `SO_LAB_ALT_STRIKES=1`.
+
+Only Dolphin runs Melee. P2 issues 0xB0 input polls in lockstep at delay 2
+with scripted X presses. It has no simulated game state to checksum. In the
+run directory, compare `card/buttons.csv` with Dolphin's replay in `replays/`.
+The harness verifies the stage, characters, colors, initial seed and each
+player's physical button bits against the final replay events. P1's received
+buttons correspond to the current frame. P2's sent buttons are applied after
+the configured delay. The comparison excludes analog inputs and frames after
+the scripted sequence. Dolphin can stall at the rollback limit as the peer
+exits. The test does not measure pacing, rollback correctness, synchronization
+of two game engines, game results or a complete set.

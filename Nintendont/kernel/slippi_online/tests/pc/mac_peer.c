@@ -1,9 +1,11 @@
 /* A simulated character select screen. No disc, game engine or real account. */
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "so_client.h"
 #include "so_platform.h"
 #include "so_exi.h"
+#include "so_util.h"
 #include "pc.h"
 
 char __slippi_online_stack_addr, __slippi_online_stack_size;
@@ -39,10 +41,14 @@ static int wait_step(u8 index, SoGamePrepStep *step)
 {
 	u32 start = so_time_ms();
 	while (so_time_ms() - start < 12000) {
-		so_client_lock();
-		int ok = so_np_game_prep_results(index, step) == 0;
-		so_client_unlock();
-		if (ok) {
+		u8 req[] = {0xC1, index}, reply[6];
+		command(req, sizeof(req));
+		u32 n = so_exi_read(reply, sizeof(reply));
+		so_exi_after_ack();
+		if (n != sizeof(reply) || reply[1])
+			return 0;
+		if (reply[0]) {
+			*step = (SoGamePrepStep){index, reply[2], reply[3], {reply[4], reply[5]}};
 			printf("lab: received step %u character %u stages %u %u\n",
 				index, step->char_selection, step->stage_selections[0], step->stage_selections[1]);
 			return 1;
@@ -55,11 +61,87 @@ static int wait_step(u8 index, SoGamePrepStep *step)
 
 static void send_step(SoGamePrepStep step)
 {
-	so_client_lock();
-	so_np_send_game_prep_step(&step);
-	so_client_unlock();
+	u8 req[] = {0xC0, step.step_idx, step.char_selection, step.char_color_selection,
+		    step.stage_selections[0], step.stage_selections[1]};
+	command(req, sizeof(req));
 	printf("lab: sent step %u character %u stages %u %u\n",
 		step.step_idx, step.char_selection, step.stage_selections[0], step.stage_selections[1]);
+}
+
+/* Drive the EXI lockstep path with a scripted controller. Only Dolphin
+ * emulates Melee, so there is no P2 state checksum to report. */
+static int inputs(u8 delay)
+{
+	u32 frame = 1, start = so_time_ms(), changed = 0;
+	u64 next = so_time_us();
+	u8 previous[8] = {0};
+	FILE *trace = fopen("buttons.csv", "w");
+	if (!trace)
+		return 1;
+	fprintf(trace, "frame,p1_received,p2_sent,delay\n");
+	while (frame <= 360 && so_time_ms() - start < 18000) {
+		u8 tx[28] = {0xB0}, rx[559];
+		so_put_u32(tx + 1, frame);
+		tx[13] = delay;
+		if (frame >= 150 && frame < 350 && frame % 60 < 4)
+			tx[14] = 0x04; /* X */
+		command(tx, sizeof(tx));
+		u32 n = so_exi_read(rx, sizeof(rx));
+		so_exi_after_ack();
+		if (n != sizeof(rx) || rx[1] != 1 || rx[0] == 3)
+			break;
+		if (rx[0] != 2) {
+			if ((rx[0] != 1 && rx[0] != 4) || so_get_u32(rx + 0x1A) != frame)
+				break;
+			if (memcmp(previous, rx + 0x2A, sizeof(previous))) {
+				memcpy(previous, rx + 0x2A, sizeof(previous));
+				changed++;
+			}
+			fprintf(trace, "%u,%u,%u,%u\n", frame, so_get_u16(rx + 0x2a), so_get_u16(tx + 14), delay);
+			frame++;
+		}
+		next += SO_FRAME_US;
+		u64 now = so_time_us();
+		if (next > now)
+			so_sleep_us((u32)(next - now));
+		else
+			next = now;
+	}
+	fclose(trace);
+	printf("lab: %u input frames, %u opponent input changes\n", frame - 1, changed);
+	return frame != 361 || !changed;
+}
+
+static int start_game(u8 stage, u8 mario_color)
+{
+	u8 overwrite[15] = {0xBF, 0, stage, 1, 8, mario_color, 1, 2, 0};
+	u8 poll = 0xB3, state[1030];
+	/* Check partial overwrites independently of the original picks.
+	 * A malformed command must leave the existing choice intact. */
+	u8 probe[15] = {0xBF, 0, 2, 0, 0, 0, 1, 9, 1};
+	command(probe, sizeof(probe));
+	command(overwrite, sizeof(overwrite) - 1);
+	command(&poll, 1);
+	u32 size = so_exi_read(state, sizeof(state));
+	so_exi_after_ack();
+	const u8 *b = state + 0x256;
+	if (size != sizeof(state) || so_get_u16(b + 0x0e) != 2 ||
+	    b[0x60] != 8 || b[0x84] != 9 || b[0x87] != 1)
+		return 1;
+	command(overwrite, sizeof(overwrite));
+	for (int i = 0; i < 2; i++) {
+		command(&poll, 1);
+		u32 n = so_exi_read(state, sizeof(state));
+		so_exi_after_ack();
+		const u8 *block = state + 0x256;
+		if (n != sizeof(state) || state[0] != 4 || !state[1] || !state[2] ||
+		    so_get_u16(block + 0x0e) != stage || block[0x60] != 8 ||
+		    block[0x63] != mario_color || block[0x84] != 2 || block[0x87] != 0)
+			return 1;
+	}
+	printf("lab: final EXI stage %u characters 8 2 colors %u 0 seed %u\n",
+		stage, mario_color, so_get_u32(state + 5));
+	return inputs(state[9]);
 }
 
 static int strikes(void)
@@ -67,6 +149,7 @@ static int strikes(void)
 	SoGamePrepStep remote;
 	if (!wait_step(0, &remote) || remote.char_selection != 8)
 		return 1;
+	u8 mario_color = remote.char_color_selection;
 	send_step((SoGamePrepStep){1, 2, 0, {0, 0}});
 	if (!wait_step(2, &remote))
 		return 1;
@@ -80,6 +163,11 @@ static int strikes(void)
 			remaining[n++] = starters[i];
 	if (n != 4)
 		return 1;
+	if (getenv("SO_LAB_ALT_STRIKES")) {
+		u8 swap = remaining[1];
+		remaining[1] = remaining[3];
+		remaining[3] = swap;
+	}
 	/* Give the screen capture a chance to see each side's turn. */
 	so_sleep_us(2000000);
 	send_step((SoGamePrepStep){3, 0, 0, {remaining[0], remaining[1]}});
@@ -89,8 +177,7 @@ static int strikes(void)
 	if (last != remaining[2] && last != remaining[3])
 		return 1;
 	printf("lab: four distinct strikes, remaining stage %u\n", last == remaining[2] ? remaining[3] : remaining[2]);
-	so_sleep_us(3000000);
-	return 0;
+	return start_game(last == remaining[2] ? remaining[3] : remaining[2], mario_color);
 }
 
 int main(int argc, char **argv)

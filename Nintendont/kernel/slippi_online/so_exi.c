@@ -109,6 +109,9 @@ enum { MM_IDLE = 0, MM_INITIALIZING = 1, MM_MATCHMAKING = 2, MM_OPPONENT_CONNECT
 #define TXB_SIZE_NEXT 28
 #define RXB_SIZE_364 297
 #define RXB_SIZE_NEXT 559
+#if defined(__APPLE__) && defined(SO_MAC_LOBBY)
+#define LAB_PREP 1
+#endif
 #define MSRB_SIZE_364 962
 #define MSRB_SIZE_NEXT 1030
 #define RXB_SIZE (next_mode() ? RXB_SIZE_NEXT : RXB_SIZE_364)
@@ -247,6 +250,9 @@ static struct {
 	u32 stashes, unstashed;
 	int answer_read_main;	/* the main thread's last command's answer has been read */
 
+#ifdef LAB_PREP
+	u8 overwrite[14]; /* stage (zero while inactive), then four optional character choices */
+#endif
 	SoSelections local_sel;	/* local_selections */
 	u8 mode;	/* last_search.mode */
 	u8 forced_error;	/* the lobby ended over the local player's character (Dolphin's forcedError) */
@@ -464,6 +470,9 @@ static int client_up(void)
 /* handleConnectionCleanup */
 static void cleanup(void)
 {
+#ifdef LAB_PREP
+	memset(x.overwrite, 0, sizeof(x.overwrite));
+#endif
 	if (client_up())
 		so_client_cancel();
 	reset_selections(&x.local_sel);
@@ -2181,6 +2190,9 @@ static void on_online_inputs(const u8 *p)
 		log_game(0);	/* a game that ended without a report (or after one) */
 		so_client_lock();
 		so_np_start_game();
+#ifdef LAB_PREP
+		memset(x.overwrite, 0, sizeof(x.overwrite));
+#endif
 		so_client_unlock();
 		reset_selections(&x.local_sel);
 		x.dummies_sent = 0;
@@ -2636,6 +2648,20 @@ static u32 build_game(int remotes, u8 *alt_out)
 		b[0x67 + i * 0x24] = 0;
 		b[0x69 + i * 0x24] = !teams ? 0 : one_team ? team_draws[rng % 6][i & 3] : s->team_id;
 	}
+#ifdef LAB_PREP
+	/* Keep the original CSS selections intact. Melee can read the final
+	 * match block several times before the first input poll. */
+	if (x.mode == SO_MODE_RANKED && so_get_u16(x.overwrite)) {
+		stage = so_get_u16(x.overwrite);
+		for (i = 0; i <= remotes; i++) {
+			const u8 *pick = x.overwrite + 2 + i * 3;
+			if (pick[0]) {
+				b[0x60 + i * 0x24] = pick[1];
+				b[0x63 + i * 0x24] = pick[2];
+			}
+		}
+	}
+#endif
 	/* Shades: each human slot gets the number of earlier slots with the same
 	 * character (Sheik counting as Zelda) and colour. */
 	for (i = 0; i < 4; i++) {
@@ -2873,6 +2899,9 @@ static void on_find_opponent(const u8 *p)
 	if (search.mode == SO_MODE_DIRECT || search.mode == SO_MODE_TEAMS)
 		remember_code(search.mode == SO_MODE_TEAMS, search.connect_code, len);
 	x.mode = search.mode;
+#ifdef LAB_PREP
+	memset(x.overwrite, 0, sizeof(x.overwrite));
+#endif
 	x.have_client = 0;
 	x.last_frame = 0;
 	if (!client_up())
@@ -3289,6 +3318,40 @@ static int unstash_for(u32 len)
 	return 1;
 }
 
+#ifdef LAB_PREP
+/* First-game preparation for the loopback peer only. No skipped steps
+ * or disconnect recovery are simulated in this fixture. */
+static void lab_prepare(const u8 *p, u32 len)
+{
+	u8 *reply = p[0] == CMD_GP_FETCH_STEP ? answer(6) : NULL;
+	if (len != (u32)payload_size(p[0]) + 1 || x.mode != SO_MODE_RANKED ||
+	    !x.have_client || x.last_frame || so_client_state() != SO_CLIENT_CONNECTED)
+		return;
+	so_client_lock();
+	if (so_np_status() == SO_NP_CONNECTED && so_np_remote_count() == 1) {
+		if (p[0] == CMD_GP_COMPLETE_STEP) {
+			SoGamePrepStep step = {p[1], p[2], p[3], {p[4], p[5]}};
+			so_np_send_game_prep_step(&step);
+		} else if (reply) {
+			SoGamePrepStep step;
+			if (so_np_game_prep_results(p[1], &step) == 0) {
+				reply[0] = 1;
+				reply[2] = step.char_selection;
+				reply[3] = step.char_color_selection;
+				memcpy(reply + 4, step.stage_selections, 2);
+			}
+		} else if (p[0] == CMD_OVERWRITE_SELECTIONS) {
+			/* Game 1 starters differ from the random pool in the match reply. */
+			u16 stage = so_get_u16(p + 1);
+			if ((stage == 2 || stage == 8 || stage == 28 || stage == 31 || stage == 32) &&
+			    (!p[3] || p[4] < 26) && (!p[6] || p[7] < 26) && !p[9] && !p[12])
+				memcpy(x.overwrite, p + 1, sizeof(x.overwrite));
+		}
+	}
+	so_client_unlock();
+}
+#endif
+
 void so_exi_write(const u8 *request, u32 dma_len)
 {
 	static u8 seen[32];
@@ -3371,7 +3434,13 @@ void so_exi_write(const u8 *request, u32 dma_len)
 		on_code_suggestion(request);
 		break;
 	case CMD_GP_FETCH_STEP:
+#ifdef LAB_PREP
+	case CMD_OVERWRITE_SELECTIONS:
+	case CMD_GP_COMPLETE_STEP:
+		lab_prepare(request, dma_len);
+#else
 		answer(6);	/* not found (Ranked only) */
+#endif
 		break;
 	case CMD_GET_PLAYER_SETTINGS:
 		on_player_settings();
@@ -3657,8 +3726,10 @@ void so_exi_write(const u8 *request, u32 dma_len)
 		so_diag_request_exit(cmd == CMD_UPDATE ? "the menu's Update" : "the menu's Exit");
 		break;
 	case CMD_OPEN_LOGIN:
+#ifndef LAB_PREP
 	case CMD_OVERWRITE_SELECTIONS:
 	case CMD_GP_COMPLETE_STEP:
+#endif
 	case CMD_REPORT_SET_COMPLETE:
 	case CMD_REPORT_MATCH_STATUS_UPDATE:
 	case CMD_PLAY_MUSIC:

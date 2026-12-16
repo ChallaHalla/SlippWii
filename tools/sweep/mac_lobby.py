@@ -1,8 +1,10 @@
 """Loopback-only Slippi Dolphin integration test for macOS."""
 
 import asyncio
+import csv
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -96,7 +98,7 @@ def launch_peer(port, run):
     (card / "test-user.json").write_text(json.dumps(accounts[1]))
     (card / "config.ini").write_text(
         f"mm_url=ws://127.0.0.1:{port}/v1/queue\nlocal_port=41102\n"
-        "user_path=/slippwii/test-user.json\nboot_quiet_s=0\nstun_hosts=\n"
+        "user_path=/slippwii/test-user.json\nboot_quiet_s=0\nstun_hosts=\nrollback=0\ndelay=2\n"
     )
     profile = '(version 1)(allow default)(deny network-outbound)(allow network-outbound (remote ip "localhost:*"))'
     with (run / "P2.log").open("w") as log:
@@ -131,7 +133,9 @@ SlippiNetplayPort = {41101 + i}
 SlippiForceLanIp = True
 SlippiLanIp = 127.0.0.1
 SlippiEnableSpectator = False
-SlippiSaveReplays = False
+SlippiSaveReplays = {mixed and mode == 0}
+SlippiReplayDir = {run / "replays"}
+SlippiReplayMonthFolders = False
 SlippiJukeboxEnabled = False
 SIDevice0 = 6
 SIDevice1 = 0
@@ -199,6 +203,7 @@ def capture(pid, path):
 async def main():
     LAB.mkdir(parents=True, exist_ok=True)
     run = Path(tempfile.mkdtemp(dir=LAB, prefix="run-"))
+    (run / "replays").mkdir()
     print(run, flush=True)
     procs = []
     async with serve(queue, "127.0.0.1", 0) as server:
@@ -232,6 +237,58 @@ async def main():
     verify(run, mode)
 
 
+def verify_game(run, wii):
+    # slp_compare keeps the last copy of each frame after any rollbacks.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from slp_compare import index
+
+    replays = list((run / "replays").glob("*.slp"))
+    if len(replays) != 1:
+        raise SystemExit("Expected exactly one Dolphin replay")
+    start, events = index(replays[0])
+    setup = re.search(
+        rb"lab: final EXI stage (\d+) characters (\d+) (\d+) colors (\d+) (\d+) seed (\d+)",
+        wii,
+    )
+    if not setup or not start or len(start) < 0x141:
+        raise SystemExit("Missing game setup in trace or replay")
+    expected = tuple(map(int, setup.groups()))
+    actual = (
+        int.from_bytes(start[0x13:0x15], "big"),
+        start[0x65],
+        start[0x89],
+        start[0x68],
+        start[0x8C],
+        int.from_bytes(start[0x13D:0x141], "big"),
+    )
+    if expected != actual:
+        raise SystemExit(f"Game setup differs: EXI {expected}, replay {actual}")
+    with (run / "card/buttons.csv").open() as trace:
+        rows = list(csv.DictReader(trace))
+    if len(rows) != 360:
+        raise SystemExit("Expected 360 input frames")
+    active = [0, 0]
+    for frame, row in enumerate(rows, 1):
+        if int(row["frame"]) != frame:
+            raise SystemExit(f"Frame gap at {frame}")
+        # P1 is read for this frame. P2's controller is sent for frame + delay.
+        # Slippi's pre-frame events use the game's countdown origin of -123.
+        for player, field in enumerate(("p1_received", "p2_sent")):
+            replay_frame = frame - 123 + player * int(row["delay"])
+            pre = events.get((replay_frame, 0x37, player, 0))
+            if not pre or len(pre) < 0x33:
+                raise SystemExit(f"Missing P{player + 1} replay frame {replay_frame}")
+            buttons = int.from_bytes(pre[0x31:0x33], "big")
+            if buttons != int(row[field]):
+                raise SystemExit(f"P{player + 1} button mismatch at EXI frame {frame}")
+            active[player] += bool(buttons)
+    if not all(active):
+        raise SystemExit("No button activity from one or both players")
+    print(
+        f"Dolphin replay agrees on stage {actual[0]}, characters, colors, seed and 360 button frames per player."
+    )
+
+
 def verify(run, mode):
     if mixed:
         wii = (run / "P2.log").read_bytes()
@@ -250,7 +307,10 @@ def verify(run, mode):
         if mode == 0:
             if b"lab: four distinct strikes" not in wii:
                 raise SystemExit("Incomplete stage strikes")
+            if b"Status: game_start_1" not in dolphin or b"[Frame 360]" not in dolphin:
+                raise SystemExit("Dolphin did not reach frame 360")
             print("Four stage strikes verified.")
+            verify_game(run, wii)
         print("SlippWii and Dolphin exchanged selections.")
         return
     for player in ("P1", "P2"):
