@@ -3,5 +3,8 @@
 #define SO_TEST_STRING_H
 #include_next <string.h>
 size_t so_test_strlcpy(char *dest, const char *src, size_t size);
+#ifdef strlcpy
+#undef strlcpy
+#endif
 #define strlcpy so_test_strlcpy
 #endif
