@@ -1,0 +1,220 @@
+"""Loopback-only Slippi Dolphin integration test for macOS."""
+
+import asyncio
+import json
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+from websockets.asyncio.server import serve
+
+HOME = Path.home()
+LAB = Path(__file__).resolve().parents[2] / "build/mac"
+APP = HOME / "Library/Application Support/Slippi Launcher/netplay/Slippi Dolphin.app"
+ISO = Path(os.getenv("SLIPPWII_ISO", HOME / "ISOs/Super Smash Bros. Melee (v1.02).iso"))
+accounts = [
+    {
+        "uid": f"local-test-uid-p{i}",
+        "playKey": f"dummy-{i}",
+        "displayName": f"Lab P{i}",
+        "connectCode": f"LAB#{i:03}",
+        "latestVersion": "3.7.0",
+    }
+    for i in (1, 2)
+]
+mode = 0 if "--ranked" in sys.argv else 1
+label = "unranked" if mode else "ranked"
+players = {}
+ready = asyncio.Event()
+
+
+async def queue(ws):
+    msg = json.loads(await asyncio.wait_for(ws.recv(), 12))
+    if msg.get("type") != "join" or msg["search"]["mode"] != mode:
+        print("Unexpected search type or mode", flush=True)
+        return
+    i = next(
+        (
+            j
+            for j, a in enumerate(accounts)
+            if all(
+                a[k] == msg["user"].get(k) for k in ("uid", "playKey", "connectCode")
+            )
+        ),
+        None,
+    )
+    if i is None or i in players or msg["port"] != 41101 + i:
+        print("Rejected unexpected account or port", flush=True)
+        return
+    await ws.send(
+        json.dumps({"type": "joined", "ticketId": f"test-{i}", "token": f"local-{i}"})
+    )
+    print(f"P{i + 1} joined local queue", flush=True)
+    players[i] = ws
+    if len(players) == 2:
+        ready.set()
+    await asyncio.wait_for(ready.wait(), 30)
+    participants = []
+    for j, a in enumerate(accounts):
+        addr = f"127.0.0.1:{41101 + j}"
+        participants.append(
+            {
+                "uid": a["uid"],
+                "displayName": a["displayName"],
+                "connectCode": a["connectCode"],
+                "port": j + 1,
+                "ipAddress": addr,
+                "ipAddressLan": addr,
+                "isLocalPlayer": i == j,
+                "isBot": False,
+                "chatMessages": ["ggs"] * 16,
+            }
+        )
+    await ws.send(
+        json.dumps(
+            {
+                "type": "match",
+                "matchId": f"mode.{label}-lab-1",
+                "isHost": i == 0,
+                "players": participants,
+                "stages": [3, 8, 28, 31, 32],
+            }
+        )
+    )
+    print(f"P{i + 1} sent match", flush=True)
+    await ws.wait_closed()
+
+
+def launch(i, port, run):
+    user = run / f"P{i + 1}/User"
+    for d in ["Slippi", "Config", "GC", "Logs", "GameSettings"]:
+        (user / d).mkdir(parents=True, exist_ok=True)
+    (user / "Slippi/user.json").write_text(json.dumps(accounts[i]))
+    (user / "Config/Dolphin.ini").write_text(f"""[Core]
+EnableCheats = True
+CPUThread = False
+GFXBackend = OGL
+SlippiForceNetplayPort = True
+SlippiNetplayPort = {41101 + i}
+SlippiForceLanIp = True
+SlippiLanIp = 127.0.0.1
+SlippiEnableSpectator = False
+SlippiSaveReplays = False
+SlippiJukeboxEnabled = False
+SIDevice0 = 6
+SIDevice1 = 0
+SIDevice2 = 0
+SIDevice3 = 0
+[Display]
+Fullscreen = False
+RenderToMain = True
+[DSP]
+Volume = 0
+[Interface]
+ConfirmStop = False
+""")
+    (user / "Config/Logger.ini").write_text(
+        "[Options]\nWriteToFile = True\nVerbosity = 4\n[Logs]\nSLIPPI_ONLINE = True\n"
+    )
+    bot = (LAB / f"bots/{label}{i + 1}.gecko.txt").read_text()
+    enabled = "".join(
+        s.split(" [")[0] + "\n" for s in bot.splitlines() if s.startswith("$")
+    )
+    (user / "GameSettings/GALE01.ini").write_text(
+        "[Gecko]\n" + bot + "\n[Gecko_Enabled]\n" + enabled
+    )
+    profile = f"""(version 1)(allow default)
+    (deny network-outbound)(allow network-outbound (remote ip "localhost:*") (remote unix-socket))
+    (deny network-inbound)(allow network-inbound (local ip "localhost:*") (local unix-socket))
+    (deny file-read* file-write* (subpath "{HOME}/Library/Application Support/com.project-slippi.dolphin"))
+    (deny file-write* (subpath "{APP}"))"""
+    home = user.parent / "home"
+    shared = home / "Library/Application Support/com.project-slippi.dolphin/Slippi"
+    shared.mkdir(parents=True)
+    (shared / "user.json").write_text(json.dumps(accounts[i]))
+    env = dict(
+        os.environ,
+        HOME=str(home),
+        CFFIXED_USER_HOME=str(home),
+        SLIPPI_MM_URL=f"ws://127.0.0.1:{port}/v1/queue",
+    )
+    with (run / f"P{i + 1}.log").open("w") as log:
+        return subprocess.Popen(
+            [
+                "/usr/bin/sandbox-exec",
+                "-p",
+                profile,
+                str(APP / "Contents/MacOS/Slippi Dolphin"),
+                "-u",
+                str(user) + "/",
+                "-b",
+                "-e",
+                str(ISO),
+            ],
+            env=env,
+            cwd=user.parent,
+            stdout=log,
+            stderr=log,
+        )
+
+
+def capture(pid, path):
+    win = subprocess.check_output([LAB / "window", str(pid)], text=True).strip()
+    if win.isdigit():
+        subprocess.run(["screencapture", "-x", "-o", "-l", win, path], check=False)
+
+
+async def main():
+    LAB.mkdir(parents=True, exist_ok=True)
+    run = Path(tempfile.mkdtemp(dir=LAB, prefix="run-"))
+    print(run, flush=True)
+    procs = []
+    async with serve(queue, "127.0.0.1", 0) as server:
+        try:
+            for i in range(2):
+                procs.append(launch(i, server.sockets[0].getsockname()[1], run))
+                await asyncio.sleep(2)
+            print([p.pid for p in procs], flush=True)
+            for second in range(50):
+                await asyncio.sleep(1)
+                if any(p.poll() is not None for p in procs):
+                    print([p.poll() for p in procs], flush=True)
+                    raise SystemExit("Dolphin exited early. Check the local run logs.")
+                if "--screenshots" in sys.argv:
+                    await asyncio.to_thread(
+                        capture, procs[0].pid, run / f"{second:02}.png"
+                    )
+        finally:
+            for p in procs:
+                if p.poll() is None:
+                    p.terminate()
+            for p in procs:
+                try:
+                    p.wait(4)
+                except subprocess.TimeoutExpired:
+                    p.kill()
+                    p.wait()
+
+    verify(run, mode)
+
+
+def verify(run, mode):
+    for player in ("P1", "P2"):
+        log = (run / f"{player}.log").read_bytes()
+        markers = [b"Connection success!", b"[Frame 150]"]
+        if mode == 0:
+            markers += [
+                b"mode.ranked-lab-1, Status: game_setup_1",
+                b"mode.ranked-lab-1, Status: game_start_1",
+            ]
+        if not all(key in log for key in markers):
+            raise SystemExit(
+                f"{player} did not reach the expected game markers. Check {run}"
+            )
+    print("Both Dolphins connected and reached frame 150.")
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
