@@ -30,3 +30,28 @@ and a strike may time out. Check the images for the actual sequence.
 Neither client is the Wii kernel. This establishes a Dolphin reference for
 future Wii tests. There is no official matchmaking, result submission or rating
 verification. This loopback server cannot accept a Wii over the LAN.
+
+## Dolphin against the SlippWii client
+
+After the setup above, run these from the lab root. The first command builds
+BearSSL if needed, then compiles the PC test client with Apple Clang.
+
+```sh
+sh Nintendont/kernel/slippi_online/tests/pc/build_mac.sh
+python3 tools/sweep/test_mac_peer.py
+build/mac/venv/bin/python tools/sweep/mac_lobby.py --wii-client --screenshots
+build/mac/venv/bin/python tools/sweep/mac_lobby.py --wii-client --ranked --screenshots
+```
+
+P1 runs Dolphin. P2 runs SlippWii's client, WebSocket, ENet and EXI code with
+macOS threads and sockets. The test uses a fresh dummy card, loopback only
+and a Mac-only build flag. The normal Wii build still refuses Ranked.
+
+The driver sends 0xB5 and 0xB4 as Fox and polls 0xB3 for the ready flags,
+ports and match ID. Both tests require Dolphin to log the connection and
+opponent selection. Ranked also requires game_setup_1 and four distinct
+stage strikes. For this test only, the driver calls the netplay preparation
+functions directly. It receives steps 0, 2 and 4 from Dolphin, and sends 1
+and 3. It ends after stage selection. There is no Melee instance on P2 and
+no claim of synchronized gameplay or reporting. The next step is to drive
+preparation through the game's EXI commands and apply the final selections.

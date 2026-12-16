@@ -1,7 +1,11 @@
 /* PC test build: so_tcp.h on Winsock (the Wii's is so_tcp.c, on IOS). */
+#ifdef __APPLE__
+#include "mac_socket.h"
+#else
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+#endif
 #include "so_tcp.h"
 #include "so_platform.h"
 #include "string.h"
@@ -20,13 +24,15 @@ static int wait_for(SOCKET s, int writing, u32 timeout_ms)
 	FD_SET(s, &bad);
 	tv.tv_sec = (long)(timeout_ms / 1000);
 	tv.tv_usec = (long)(timeout_ms % 1000) * 1000;
-	return select(0, writing ? NULL : &set, writing ? &set : NULL, &bad, &tv) > 0;
+	return select(s + 1, writing ? NULL : &set, writing ? &set : NULL, &bad, &tv) > 0;
 }
 
 int so_tcp_open(u32 addr, u16 port, u32 timeout_ms, volatile int *cancel)
 {
 	struct sockaddr_in to;
+#ifndef __APPLE__
 	u_long on = 1;
+#endif
 	u32 start = so_time_ms();
 	int flag = 1;
 	SOCKET s;
@@ -36,20 +42,38 @@ int so_tcp_open(u32 addr, u16 port, u32 timeout_ms, volatile int *cancel)
 	s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
 	if (s == INVALID_SOCKET)
 		return -1;
+#ifdef __APPLE__
+	if (addr != INADDR_LOOPBACK || ioctl(s, FIONBIO, &flag) ||
+	    setsockopt(s, SOL_SOCKET, SO_NOSIGPIPE, &flag, sizeof(flag))) {
+		close(s);
+		return -1;
+	}
+#else
 	ioctlsocket(s, FIONBIO, &on);
+#endif
 	setsockopt(s, IPPROTO_TCP, TCP_NODELAY, (const char *)&flag, sizeof(flag));
 	memset(&to, 0, sizeof(to));
 	to.sin_family = AF_INET;
 	to.sin_port = htons(port);
 	to.sin_addr.s_addr = htonl(addr);
 	stats.connect_calls = 1;
-	if (connect(s, (struct sockaddr *)&to, sizeof(to)) != 0 && WSAGetLastError() != WSAEWOULDBLOCK) {
+	if (connect(s, (struct sockaddr *)&to, sizeof(to)) != 0 &&
+#ifdef __APPLE__
+	    errno != EINPROGRESS) {
+#else
+	    WSAGetLastError() != WSAEWOULDBLOCK) {
+#endif
 		stats.connect_first = stats.connect_last = -WSAGetLastError();
 		closesocket(s);
 		return stats.connect_first;
 	}
 	for (;;) {
-		int err = 0, len = sizeof(err);
+		int err = 0;
+#ifdef __APPLE__
+		socklen_t len = sizeof(err);
+#else
+		int len = sizeof(err);
+#endif
 		if (wait_for(s, 1, 50)) {
 			getsockopt(s, SOL_SOCKET, SO_ERROR, (char *)&err, &len);
 			if (err) {

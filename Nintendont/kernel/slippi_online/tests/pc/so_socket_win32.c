@@ -1,8 +1,12 @@
 /* PC test build: so_socket.h on Winsock, with the same structure as the IOS
  * version (a receive thread feeding a ring and signalling the wake event). */
+#ifdef __APPLE__
+#include "mac_socket.h"
+#else
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+#endif
 #include "so_socket.h"
 #include "so_util.h"
 #include "string.h"
@@ -36,7 +40,12 @@ static u32 ReceiveThread(void *unused)
 	(void)unused;
 	for (;;) {
 		struct sockaddr_in from;
-		int from_len = sizeof(from), n;
+		int n;
+#ifdef __APPLE__
+		socklen_t from_len = sizeof(from);
+#else
+		int from_len = sizeof(from);
+#endif
 		SOCKET s = sock;
 		if (s == INVALID_SOCKET) {
 			so_event_wait(&rx_open_event, 0);
@@ -49,7 +58,7 @@ static u32 ReceiveThread(void *unused)
 				so_mutex_lock(&stats_lock);
 				stats.receive_errors++;
 				so_mutex_unlock(&stats_lock);
-				Sleep(5);
+				so_sleep_us(5000);
 			}
 			continue;
 		}
@@ -82,9 +91,11 @@ static u32 ReceiveThread(void *unused)
 
 int so_socket_init(void)
 {
+#ifndef __APPLE__
 	WSADATA wsa;
 	if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0)
 		return -1;
+#endif
 	so_mutex_init(&rx_lock);
 	so_mutex_init(&stats_lock);
 	so_event_init(&rx_open_event);
@@ -108,6 +119,9 @@ int so_socket_open(u16 port)
 		return -1;
 	memset(&name, 0, sizeof(name));
 	name.sin_family = AF_INET;
+#ifdef __APPLE__
+	name.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+#endif
 	name.sin_port = htons(port);
 	if (bind(s, (struct sockaddr *)&name, sizeof(name)) != 0) {
 		closesocket(s);
@@ -160,6 +174,10 @@ static int send_on(SOCKET s, u32 addr, u16 port, const SoSlice *slices, int coun
 	}
 	memset(&to, 0, sizeof(to));
 	to.sin_family = AF_INET;
+#ifdef __APPLE__
+	if (addr != INADDR_LOOPBACK)
+		return -1;
+#endif
 	to.sin_addr.s_addr = htonl(addr);
 	to.sin_port = htons(port);
 	n = sendto(s, (const char *)buf, (int)len, 0, (struct sockaddr *)&to, sizeof(to));
@@ -228,6 +246,10 @@ int so_socket_send_urgent(u32 addr, u16 port, const void *data, u32 len)
 	int n;
 	memset(&to, 0, sizeof(to));
 	to.sin_family = AF_INET;
+#ifdef __APPLE__
+	if (addr != INADDR_LOOPBACK)
+		return -1;
+#endif
 	to.sin_addr.s_addr = htonl(addr);
 	to.sin_port = htons(port);
 	n = sendto(sock, (const char *)data, (int)len, 0, (struct sockaddr *)&to, sizeof(to));
@@ -260,11 +282,18 @@ int so_socket_wait(u32 timeout_us)
 int so_resolve(const char *host, u32 *addr)
 {
 	/* Test builds only take addresses: no lookups of real servers. */
+#ifdef __APPLE__
+	if (strcmp(host, "127.0.0.1"))
+		return -1;
+#endif
 	return so_parse_ipv4(host, addr);
 }
 
 u32 so_local_ip(void)
 {
+#ifdef __APPLE__
+	return INADDR_LOOPBACK;
+#else
 	struct sockaddr_in to, me;
 	int len = sizeof(me);
 	SOCKET s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
@@ -277,6 +306,7 @@ u32 so_local_ip(void)
 		ip = ntohl(me.sin_addr.s_addr);
 	closesocket(s);
 	return ip;
+#endif
 }
 
 volatile int so_socket_test_stuck;

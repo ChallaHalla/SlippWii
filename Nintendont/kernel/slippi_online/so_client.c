@@ -870,7 +870,13 @@ void so_client_find_match(const SoSearch *search)
 {
 	so_mutex_lock(&c.lock);
 	c.game_asked = 1;
-	if (c.state != SO_CLIENT_OFF && search->mode == SO_MODE_RANKED) {
+	int refused = search->mode == SO_MODE_RANKED;
+#if defined(__APPLE__) && defined(SO_MAC_LOBBY)
+	/* Only the Mac test peer links this dummy-account and loopback check. */
+	extern int mac_lab_account(void);
+	refused = refused && !mac_lab_account();
+#endif
+	if (c.state != SO_CLIENT_OFF && refused) {
 		/* SlippWii does not play Ranked (Slippi's protected mode; its set
 		 * rules and reporting are not implemented). The menu hides it
 		 * (tools/ppc/online_menu.s); this is the backstop. */

@@ -1,7 +1,9 @@
 /* PC test build: so_platform.h on Win32 (threads, events, time, files), so
  * the Wii client code can run against the local test tools. */
+#ifndef __APPLE__
 #include <winsock2.h>
 #include <windows.h>
+#endif
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -11,13 +13,18 @@
 #include "pc.h"
 
 #define MAX_OBJECTS 64
-
-static LARGE_INTEGER freq, origin;
 static u32 random_state = 0x2545F491;
+
+#ifdef __APPLE__
+#include "mac_threads.h"
+#else
+static LARGE_INTEGER freq, origin;
+
 static CRITICAL_SECTION mutexes[MAX_OBJECTS];
 static HANDLE events[MAX_OBJECTS];
 static int mutex_count, event_count;
 static CRITICAL_SECTION log_lock;
+#endif
 static char data_dir[260] = ".";
 static char status[32];
 
@@ -39,6 +46,7 @@ u32 so_ticks_to_ms(u32 ticks)
 	return ticks / 1000;
 }
 
+#ifndef __APPLE__
 u64 so_time_us(void)
 {
 	LARGE_INTEGER now;
@@ -46,16 +54,19 @@ u64 so_time_us(void)
 	return (u64)((now.QuadPart - origin.QuadPart) * 1000000 / freq.QuadPart);
 }
 
+#endif
 u32 so_time_ms(void)
 {
 	return (u32)(so_time_us() / 1000);
 }
 
+#ifndef __APPLE__
 void so_sleep_us(u32 us)
 {
 	Sleep(us >= 1000 ? us / 1000 : (us ? 1 : 0));
 }
 
+#endif
 /* The PPC's scratch is free: the rollback engine's side is the game's here
  * (pc_game.c --rollback). */
 int so_ppc_scratch_free = 1;
@@ -108,6 +119,7 @@ u32 so_random(void)
 	return random_state = x;
 }
 
+#ifndef __APPLE__
 int so_mutex_init(SoMutex *m)
 {
 	if (mutex_count >= MAX_OBJECTS)
@@ -175,6 +187,7 @@ s32 so_thread_start(u32 (*entry)(void *), void *arg, void *stack_top, u32 stack_
 	return 1;
 }
 
+#endif
 void so_log(const char *fmt, ...)
 {
 	char line[256];
@@ -184,10 +197,18 @@ void so_log(const char *fmt, ...)
 	va_start(ap, fmt);
 	so_vsnprintf(line + n, sizeof(line) - n, fmt, ap);
 	va_end(ap);
+#ifdef __APPLE__
+	flockfile(stdout);
+#else
 	EnterCriticalSection(&log_lock);
+#endif
 	printf("wii-pc | %s\n", line);
 	fflush(stdout);
+#ifdef __APPLE__
+	funlockfile(stdout);
+#else
 	LeaveCriticalSection(&log_lock);
+#endif
 }
 
 int so_log_take(char *out, int size)
@@ -223,6 +244,22 @@ static void map_path(const char *path, char *full, int size)
 int so_list_dir(const char *path, void (*fn)(const char *name, u32 size, void *ctx), void *ctx)
 {
 	char full[400];
+#ifdef __APPLE__
+	int n = 0;
+	map_path(path, full, sizeof(full));
+	DIR *dir = opendir(full);
+	if (!dir)
+		return -1;
+	struct dirent *d;
+	while ((d = readdir(dir))) {
+		struct stat st;
+		if (!fstatat(dirfd(dir), d->d_name, &st, 0) && S_ISREG(st.st_mode)) {
+			fn(d->d_name, (u32)st.st_size, ctx);
+			n++;
+		}
+	}
+	closedir(dir);
+#else
 	WIN32_FIND_DATAA found;
 	HANDLE h;
 	int n = 0;
@@ -238,6 +275,7 @@ int so_list_dir(const char *path, void (*fn)(const char *name, u32 size, void *c
 		n++;
 	} while (FindNextFileA(h, &found));
 	FindClose(h);
+#endif
 	return n;
 }
 
@@ -378,6 +416,7 @@ void *so_platform_arena(u32 *size)
 	return malloc(*size);
 }
 
+#ifndef __APPLE__
 int so_platform_init(void)
 {
 	QueryPerformanceFrequency(&freq);
@@ -388,6 +427,7 @@ int so_platform_init(void)
 	return 0;
 }
 
+#endif
 size_t so_test_strlcpy(char *dest, const char *src, size_t size)
 {
 	size_t n = strlen(src);

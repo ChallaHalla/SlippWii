@@ -111,7 +111,9 @@ def build(name, cc, ar, flags, no_clock=False):
     # (a response file: 277 paths are more than a Windows command line takes)
     rsp = out / 'objects.rsp'
     rsp.write_text('\n'.join('"' + str(o).replace('\\', '/') + '"' for o, _ in results))
-    subprocess.run([*ar, 'rcs', str(lib), f'@{rsp}'], check=True)
+    # Apple's ar doesn't expand response files.
+    inputs = [str(o) for o, _ in results] if sys.platform == 'darwin' else [f'@{rsp}']
+    subprocess.run([*ar, 'rcs', str(lib), *inputs], check=True)
     print(f'{lib}: {len(results)} objects, {lib.stat().st_size // 1024} KB')
     return lib
 

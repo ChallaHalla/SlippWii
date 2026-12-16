@@ -26,6 +26,9 @@ accounts = [
 ]
 mode = 0 if "--ranked" in sys.argv else 1
 label = "unranked" if mode else "ranked"
+mixed = "--wii-client" in sys.argv
+if mixed:
+    accounts[1]["displayName"] = "SlippWii"
 players = {}
 ready = asyncio.Event()
 
@@ -87,7 +90,34 @@ async def queue(ws):
     await ws.wait_closed()
 
 
+def launch_peer(port, run):
+    card = run / "card"
+    card.mkdir()
+    (card / "test-user.json").write_text(json.dumps(accounts[1]))
+    (card / "config.ini").write_text(
+        f"mm_url=ws://127.0.0.1:{port}/v1/queue\nlocal_port=41102\n"
+        "user_path=/slippwii/test-user.json\nboot_quiet_s=0\nstun_hosts=\n"
+    )
+    profile = '(version 1)(allow default)(deny network-outbound)(allow network-outbound (remote ip "localhost:*"))'
+    with (run / "P2.log").open("w") as log:
+        return subprocess.Popen(
+            [
+                "/usr/bin/sandbox-exec",
+                "-p",
+                profile,
+                LAB / "slippwii-peer",
+                card,
+                label,
+            ],
+            cwd=card,
+            stdout=log,
+            stderr=log,
+        )
+
+
 def launch(i, port, run):
+    if mixed and i == 1:
+        return launch_peer(port, run)
     user = run / f"P{i + 1}/User"
     for d in ["Slippi", "Config", "GC", "Logs", "GameSettings"]:
         (user / d).mkdir(parents=True, exist_ok=True)
@@ -179,6 +209,8 @@ async def main():
             print([p.pid for p in procs], flush=True)
             for second in range(50):
                 await asyncio.sleep(1)
+                if mixed and procs[1].poll() == 0 and procs[0].poll() is None:
+                    break
                 if any(p.poll() is not None for p in procs):
                     print([p.poll() for p in procs], flush=True)
                     raise SystemExit("Dolphin exited early. Check the local run logs.")
@@ -201,6 +233,26 @@ async def main():
 
 
 def verify(run, mode):
+    if mixed:
+        wii = (run / "P2.log").read_bytes()
+        dolphin = (run / "P1.log").read_bytes()
+        expected = f"mode.{label}-lab-1"
+        if (
+            f"lab: EXI ready P2 vs P1 {expected}".encode() not in wii
+            or b"Connection success!" not in dolphin
+            or b"Received selections from opponent" not in dolphin
+            or (
+                mode == 0
+                and f"{expected}, Status: game_setup_1".encode() not in dolphin
+            )
+        ):
+            raise SystemExit("Missing connection or selection evidence")
+        if mode == 0:
+            if b"lab: four distinct strikes" not in wii:
+                raise SystemExit("Incomplete stage strikes")
+            print("Four stage strikes verified.")
+        print("SlippWii and Dolphin exchanged selections.")
+        return
     for player in ("P1", "P2"):
         log = (run / f"{player}.log").read_bytes()
         markers = [b"Connection success!", b"[Frame 150]"]
