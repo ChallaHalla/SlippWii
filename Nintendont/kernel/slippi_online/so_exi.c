@@ -2832,7 +2832,9 @@ static void on_get_match_state(void)
 	r[0x00A] = sent;
 	r[0x00B] = chat_id;
 	r[0x00C] = chat_player;
-	/* 0x00D, 0x00E: ranks (Ranked only) */
+	/* 0x00D, 0x00E: rank badges in port order, including counterpicks. */
+	if (m && x.mode == SO_MODE_RANKED)
+		so_mm_pack_ranks(m, r + 0x00D, next_mode() ? r + 0x3C2 : NULL);
 	if (x.have_client)
 		so_game_string(user->display_name, 15, r + 0x00F);
 	if (m) {
@@ -2874,8 +2876,7 @@ static void on_get_match_state(void)
 	memcpy(r + 0x256, x.match_block, MATCH_BLOCK_SIZE);
 	r[0x3C1] = alt;
 	if (next_mode() && client_up() && (m = so_client_match()) != NULL) {
-		/* (3.6.5: for the replay's Game Start. The rank information before it stays zero: SlippWii
-		 * has no ranks) */
+		/* Bot flags for the replay's Game Start. */
 		for (i = 0; i < m->player_count; i++)
 			if (m->players[i].port >= 1 && m->players[i].port <= 4)
 				r[MSRB_IS_BOT + m->players[i].port - 1] = m->players[i].is_bot;
@@ -3790,7 +3791,9 @@ void so_exi_write(const u8 *request, u32 dma_len)
 		on_premade_text(request, cmd == CMD_PREMADE_TEXT_LOAD);
 		break;
 	case CMD_GET_RANK:
-#if defined(LAB_PREP) && !defined(SO_WII_RANKED_LIVE)
+#ifdef SO_WII_RANKED_LIVE
+		so_client_rank_profile(answer(16));
+#elif defined(LAB_PREP)
 		/* SlippiCSS reads this before a search sets x.mode. Only the
 		 * private Lab client has a sample profile. No opponent or delta. */
 		{

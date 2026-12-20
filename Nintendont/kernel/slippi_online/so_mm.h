@@ -42,6 +42,13 @@ typedef struct {
 } SoSearch;
 
 typedef struct {
+	float rating, mmr;
+	u32 updates;
+	u16 global, regional;
+	u8 available;
+} SoMmRank;
+
+typedef struct {
 	char uid[64];
 	char display_name[64];
 	char connect_code[16];
@@ -52,6 +59,7 @@ typedef struct {
 	char chat_messages[SO_CHAT_MESSAGES][SO_CHAT_TEXT_MAX];
 	u32 addr;	/* remote players: where to connect (LAN or external) */
 	u16 udp_port;
+	SoMmRank rank;
 } SoMmPlayer;
 
 typedef struct {
@@ -138,6 +146,12 @@ int so_mm_parse_joined(const char *text, u32 len, char *ticket_id, int ticket_si
 void so_mm_parse_ws_error(const char *text, u32 len, char *error, int error_size, char *latest_version,
 	int latest_version_size);
 /* A `match` message into `result`: 0, or < 0 with `error` set. */
+/* Stage setup uses these two badges in port order. An absent rank is
+ * hidden. The 64-byte metadata block also feeds the replay game start. */
+int so_mm_parse_profile_rank(const char *json, u32 size, const char *uid, SoMmRank *rank);
+void so_mm_pack_profile_rank(u8 response[16], const SoMmRank *rank, u8 status);
+void so_mm_pack_ranks(const SoMatchResult *match, u8 badges[2], u8 *metadata);
+
 int so_mm_parse_match_ws(const char *text, u32 len, SoMatchResult *result, char *error, int error_size);
 
 /* ---- the WebSocket session (so_mm_ws.c; used by so_mm.c only) ------------- */

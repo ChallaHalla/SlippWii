@@ -265,3 +265,56 @@ appeared in their Slippi profile's Ranked history. This confirms queue
 acceptance, gameplay and a recorded set on the user's console. Profile
 history alone does not identify which client reports Slippi accepted or
 whether it requested a Wii replay. Those details still need the Wii logs.
+
+### Rank display on the Wii
+
+The stage-striking badges use the two ranks supplied in the official
+matchmaking response, in controller-port order. The rank payload is
+available during counterpicking as well as the opener. Unknown rank
+records are hidden and incomplete placements use Slippi's unranked icon.
+
+Character select uses the same profile lookup as Dolphin 3.7.0. The
+console asks for the profile when the screen requests rank data and
+refreshes it after reporting a set. The profile request uses the user's
+ID over TLS and sends no play key. The UI shows the rating supplied by
+the profile service. It does not yet show per-set rating changes or a
+placement number. The private Lab may still use its clearly identified
+sample rank.
+
+Mac checks covered tier thresholds, port order, placement counts, a
+missing rank, and a profile response for the wrong player. The production
+profile endpoint returned the expected fields with the Wii's TLS 1.2
+roots and suites in a Mac check. Rendering on a wired Wii remains to be
+verified.
+
+### Follow-up after the rank preview
+
+The Mac preview used Slippi Dolphin, loopback matchmaking, and two dummy
+profiles. It showed the local Gold 2 badge, division, and rating on ranked
+character select, and Gold 2 and Platinum 2 badges on stage striking.
+The two screenshots are in `Downloads/SlippWii Rank Preview` on the Mac.
+
+The updated production build accepts Ranked, Unranked, Direct, Teams,
+and Party. A host check exercised the production search gate and join
+request for all five modes. The loopback Unranked test paired the Wii
+client with Dolphin. Both host unit configurations passed 842 checks
+each, and the production Wii build completed.
+
+The Mac has `Downloads/SlippWii Ranked - All Online Modes.zip`, which
+contains the replacement `apps/SlippWii-Ranked/boot.dol` for the existing
+SD installation. The SD card was absent when the package was made.
+Preserve the installed `slipprnk` directory and account file.
+
+1. Install the updated `boot.dol` and check a public Unranked queue from
+   the Wii. Check a Direct match, a Teams lobby, and a Party game with
+   human peers. Automated tests use local matchmaking and dummy accounts.
+2. In Ranked on Wii, check the local badge and rating on character select,
+   both badges during the opener and a counterpick, and the refreshed
+   rating after the set reports. Check the Wii logs for its report and any
+   replay upload requested by the service. The earlier set was visible in
+   profile history, which does not identify the reporting client.
+3. Compare the audio from the last game through the score-reporting screen
+   with Dolphin. The player reported a missing cue at that point on Wii.
+   Its cause and a fix remain open. The earlier stage-load buzz was
+   addressed by preloading the setup archive. Stage-striking instruction
+   text still needs a fix. See [Stage screen load and audio](MAC_LOBBY.md#stage-screen-load-and-audio).

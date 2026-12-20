@@ -99,6 +99,150 @@ static void host_part(const char *address, char *out, int size)
 	out[n] = '\0';
 }
 
+/* Slippi sends ratings as JSON numbers, including decimal fractions.
+ * Limit work on malformed or unreasonable values from the wire. */
+static int rank_number(const SoJson *object, const char *name, float *out)
+{
+	SoJson number;
+	if (so_json_get(object, name, &number) < 0 || so_json_type(&number) != SO_JSON_NUMBER
+	    || number.end - number.start > 40)
+		return -1;
+	const char *p = number.start;
+	int negative = *p == '-', fractional = 0, exponent = 0;
+	double value = 0, place = 1;
+	if (negative)
+		p++;
+	while (p < number.end && *p != 'e' && *p != 'E') {
+		if (*p == '.') {
+			fractional = 1;
+		} else if (fractional) {
+			place *= 0.1;
+			value += (*p - '0') * place;
+		} else {
+			value = value * 10 + (*p - '0');
+		}
+		p++;
+	}
+	if (p < number.end) {
+		p++;
+		int small = *p == '-';
+		if (*p == '-' || *p == '+')
+			p++;
+		while (p < number.end) {
+			exponent = exponent * 10 + (*p++ - '0');
+			if (exponent > 40)
+				return -1;
+		}
+		while (exponent--)
+			value *= small ? 0.1 : 10.0;
+	}
+	if (value > 1000000)
+		return -1;
+	*out = (float)(negative ? -value : value);
+	return 0;
+}
+
+static void read_rank(const SoJson *el, SoMmRank *rank)
+{
+	SoJson obj;
+	long updates, global, regional;
+	if (so_json_get(el, "rank", &obj) < 0 || so_json_type(&obj) != SO_JSON_OBJECT)
+		return;
+	updates = so_json_get_long(&obj, "updateCount", -1);
+	global = so_json_get_long(&obj, "globalPlacement", 0);
+	regional = so_json_get_long(&obj, "regionalPlacement", 0);
+	if (updates < 0 || (unsigned long)updates > 0x7fffffff ||
+	    rank_number(&obj, "rating", &rank->rating) < 0)
+		return;
+	rank->available = 1;
+	rank->updates = (u32)updates;
+	rank->global = global > 0 && global <= 65535 ? (u16)global : 0;
+	rank->regional = regional > 0 && regional <= 65535 ? (u16)regional : 0;
+	rank_number(&obj, "mmr", &rank->mmr);
+}
+
+static u8 rank_badge(const SoMmRank *rank)
+{
+	/* Dolphin 3.7.0 tier minimums, ordered from Bronze 2 to Master 3. */
+	static const float minimums[] = {
+		765.43f, 913.72f, 1054.87f, 1188.88f, 1315.75f, 1435.48f,
+		1548.07f, 1653.52f, 1751.83f, 1843.0f, 1927.03f, 2003.92f,
+		2073.67f, 2136.28f, 2191.75f, 2275.0f, 2350.0f,
+	};
+	if (!rank->available)
+		return 0xff;
+	if (rank->updates < 5)
+		return 0;
+	if (rank->rating >= 2191.75f && (rank->global || rank->regional))
+		return 19;
+	for (unsigned i = sizeof(minimums) / sizeof(minimums[0]); i > 0; i--)
+		if (rank->rating >= minimums[i - 1])
+			return i + 1;
+	return 1;
+}
+
+int so_mm_parse_profile_rank(const char *json, u32 size, const char *uid, SoMmRank *rank)
+{
+	SoJson doc, obj;
+	char received[64];
+	SoMmRank value = {0};
+	if (so_json_parse(&doc, json, size) < 0 || so_json_get(&doc, "rank", &obj) < 0)
+		return -1;
+	so_json_get_string(&doc, "uid", received, sizeof(received), "");
+	if (strcmp(uid, received) || !received[0] ||
+	    rank_number(&obj, "ratingOrdinal", &value.rating) < 0)
+		return -1;
+	long updates = so_json_get_long(&obj, "ratingUpdateCount", -1);
+	long global = so_json_get_long(&obj, "dailyGlobalPlacement", 0);
+	long regional = so_json_get_long(&obj, "dailyRegionalPlacement", 0);
+	if (updates < 0 || (unsigned long)updates > 0x7fffffff)
+		return -1;
+	value.available = 1;
+	value.updates = (u32)updates;
+	value.global = global > 0 && global <= 65535 ? (u16)global : 0;
+	value.regional = regional > 0 && regional <= 65535 ? (u16)regional : 0;
+	*rank = value;
+	return 0;
+}
+
+void so_mm_pack_profile_rank(u8 out[16], const SoMmRank *rank, u8 status)
+{
+	memset(out, 0, 16);
+	out[0] = 3; /* Show local and opponent ranks. */
+	out[1] = status;
+	if (rank->available && status == 1) {
+		u32 rating;
+		memcpy(&rating, &rank->rating, sizeof(rating));
+		out[2] = rank_badge(rank);
+		so_put_u32(out + 3, rating);
+		so_put_u32(out + 7, rank->updates);
+	}
+}
+
+void so_mm_pack_ranks(const SoMatchResult *match, u8 badges[2], u8 *metadata)
+{
+	badges[0] = badges[1] = 0xff;
+	for (unsigned i = 0; i < match->player_count; i++) {
+		const SoMmPlayer *p = &match->players[i];
+		if (p->port < 1 || p->port > 4)
+			continue;
+		unsigned port = p->port - 1;
+		if (port < 2)
+			badges[port] = rank_badge(&p->rank);
+		if (metadata && p->rank.available) {
+			u8 *out = metadata + port * 16;
+			u32 rating, mmr;
+			memcpy(&rating, &p->rank.rating, sizeof(rating));
+			memcpy(&mmr, &p->rank.mmr, sizeof(mmr));
+			so_put_u32(out, rating);
+			so_put_u32(out + 4, p->rank.updates);
+			so_put_u16(out + 8, p->rank.global);
+			so_put_u16(out + 10, p->rank.regional);
+			so_put_u32(out + 12, mmr);
+		}
+	}
+}
+
 static void read_player(const SoJson *el, SoMmPlayer *p)
 {
 	SoJson chat, item;
@@ -110,6 +254,7 @@ static void read_player(const SoJson *el, SoMmPlayer *p)
 	so_json_get_string(el, "connectCode", p->connect_code, sizeof(p->connect_code), "");
 	p->port = (u8)so_json_get_long(el, "port", 0);
 	p->is_bot = (u8)so_json_get_bool(el, "isBot", 0);
+	read_rank(el, &p->rank);
 	/* Dolphin keeps a player's chat messages only when there are exactly 16. */
 	if (so_json_get(el, "chatMessages", &chat) == 0 && so_json_count(&chat) == SO_CHAT_MESSAGES) {
 		p->has_chat_messages = 1;

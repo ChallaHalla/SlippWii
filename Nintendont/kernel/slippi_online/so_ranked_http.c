@@ -187,7 +187,8 @@ int so_ranked_https(const char *host, u32 addr, u16 port, const u8 *test_root, c
 	Reply r = {reply, *reply_size, 0, 0, cancel};
 	*reply_size = 0;
 	if (!valid_target(host, path) || (test_root && (addr >> 24 != 192 || ((addr >> 16) & 255) != 168)
-	    && addr >> 24 != 10 && (addr >> 20) != 0xAC1) || ((body == NULL) == (upload == NULL)) || !size ||
+	    && addr >> 24 != 10 && (addr >> 20) != 0xAC1) || (body && upload) ||
+	    ((body || upload) != (size != 0)) ||
 	    size > MAX_UPLOAD || r.cap < 64 || (cancel && *cancel))
 		return -1;
 	const char *content = upload ?
@@ -201,7 +202,7 @@ int so_ranked_https(const char *host, u32 addr, u16 port, const u8 *test_root, c
 	int head = so_snprintf((char *)reply, r.cap,
 		"%s %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n"
 		"Content-Type: %s\r\nContent-Length: %u\r\n\r\n",
-		upload ? "PUT" : "POST", path, authority, content, (unsigned)size);
+		upload ? "PUT" : body ? "POST" : "GET", path, authority, content, (unsigned)size);
 	if (head <= 0 || (u32)head >= r.cap)
 		return -1;
 	so_tls_set_test_root(test_root);
@@ -219,7 +220,7 @@ int so_ranked_https(const char *host, u32 addr, u16 port, const u8 *test_root, c
 				goto done;
 			offset += count;
 		}
-	} else if (so_tls_write(body, size) != (int)size) {
+	} else if (body && so_tls_write(body, size) != (int)size) {
 		goto done;
 	}
 	r.deadline = so_time_ms() + HTTP_TIMEOUT_MS;

@@ -529,6 +529,63 @@ typedef struct {
 } LabResults;
 static LabResults *lab_results;
 
+#ifdef SO_WII_RANKED_LIVE
+static SoMmRank profile_rank;
+static u8 profile_status; /* 0 waiting, 1 fetched, 2 error */
+static int profile_requested;
+
+void so_client_rank_profile(u8 reply[16])
+{
+	so_mutex_lock(&c.lock);
+	if (!profile_status)
+		profile_requested = 1;
+	so_mm_pack_profile_rank(reply, &profile_rank, profile_status);
+	so_mutex_unlock(&c.lock);
+}
+
+static void read_rank_profile(void)
+{
+	so_mutex_lock(&c.lock);
+	if (!profile_requested || c.state != SO_CLIENT_IDLE || c.search_requested ||
+	    so_mmws_busy() || (lab_results && lab_results->sealed)) {
+		so_mutex_unlock(&c.lock);
+		return;
+	}
+	profile_requested = 0;
+	so_mutex_unlock(&c.lock);
+	const char *host = "users-rest-dot-slippi.uc.r.appspot.com";
+	char path[128];
+	const char *uid = c.user.uid;
+	u8 status = 2;
+	u32 addr, size = 4096;
+	SoMmRank rank = {0};
+	u8 *reply = NULL;
+	for (const char *p = uid; *p; p++) {
+		if (!((*p >= 'A' && *p <= 'Z') || (*p >= 'a' && *p <= 'z') ||
+		      (*p >= '0' && *p <= '9') || *p == '_' || *p == '-'))
+			goto done;
+	}
+	if (!*uid || so_resolve(host, &addr) < 0)
+		goto done;
+	int len = so_snprintf(path, sizeof(path), "/user/%s?additionalFields=rank", uid);
+	reply = so_malloc(size);
+	if (reply && len > 0 && len < (int)sizeof(path) &&
+	    so_ranked_https(host, addr, 443, NULL, path, NULL, NULL, NULL, 0,
+		reply, &size, NULL) == 200 &&
+	    !so_mm_parse_profile_rank((char *)reply, size, uid, &rank))
+		status = 1;
+done:
+	if (reply)
+		so_free(reply);
+	so_mutex_lock(&c.lock);
+	profile_rank = rank;
+	profile_status = status;
+	profile_requested = 0;
+	so_mutex_unlock(&c.lock);
+}
+#endif
+
+
 void so_client_lab_report(const char *id, const u8 *record, u32 size)
 {
 	so_mutex_lock(&c.lock);
@@ -681,6 +738,12 @@ static void submit_lab_results(void)
 	if (!rc || lab_results->attempts == 3) {
 		so_mutex_lock(&c.lock);
 		memset(lab_results, 0, sizeof(*lab_results));
+#ifdef SO_WII_RANKED_LIVE
+		if (!rc) {
+			profile_status = 0;
+			profile_requested = 1;
+		}
+#endif
 		so_mutex_unlock(&c.lock);
 	} else {
 		lab_results->next_ms = so_time_ms() + 300;
@@ -753,6 +816,9 @@ static u32 NetworkThread(void *unused)
 
 #ifdef SO_WII_LOBBY
 		submit_lab_results();
+#ifdef SO_WII_RANKED_LIVE
+		read_rank_profile();
+#endif
 #endif
 		forward_logs(0);
 		if (stopping)

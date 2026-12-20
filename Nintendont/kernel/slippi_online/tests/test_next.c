@@ -107,7 +107,7 @@ static void test_service_messages(void)
 		"{\"type\":\"match\",\"matchId\":\"mode.unranked-1\",\"isHost\":true,\"players\":["
 		"{\"uid\":\"a\",\"displayName\":\"A\",\"connectCode\":\"AAA#1\",\"port\":1,\"isLocalPlayer\":true,"
 		"\"ipAddress\":\"203.0.113.5:41001\",\"ipAddressLan\":\"192.168.1.2:41000\","
-		"\"rank\":{\"rating\":1500.5,\"updateCount\":3,\"mmr\":1490.25}},"
+		"\"rank\":{\"rating\":1.54807e3,\"updateCount\":5,\"mmr\":1490.25}},"
 		"{\"uid\":\"b\",\"displayName\":\"B\",\"connectCode\":\"BBB#1\",\"port\":2,\"isLocalPlayer\":false,"
 		"\"ipAddress\":\"198.51.100.7:41011\",\"ipAddressLan\":\"192.168.1.2:41010\"}],\"stages\":[3,8]}";
 	char ticket[16], token[16], text[128], latest[24];
@@ -137,7 +137,7 @@ static void test_service_messages(void)
 	CHECK_STR(latest, "");
 
 	/* The match is the old get-ticket-resp under its new type: the opponent's address is the
-	 * STUN-mapped one the service passes on (members Dolphin does not read, such as rank, are skipped). */
+	 * STUN-mapped one the service passes on. Ranked metadata is carried with the player. */
 	CHECK_INT(so_mm_parse_match_ws(match, sizeof(match) - 1, &r, text, sizeof(text)), 0);
 	CHECK_STR(r.match_id, "mode.unranked-1");
 	CHECK_INT(r.player_count, 2);
@@ -145,6 +145,31 @@ static void test_service_messages(void)
 	CHECK_INT(r.local_player_index, 0);
 	CHECK_INT(r.players[1].addr, 0xC6336407);
 	CHECK_INT(r.players[1].udp_port, 41011);
+	u8 badges[2], pack[64] = {0}, css[16];
+	so_mm_pack_ranks(&r, badges, pack);
+	CHECK_INT(badges[0], 8); /* Gold 2, exactly at the cutoff. */
+	CHECK_INT(badges[1], 255);
+	CHECK_INT(so_get_u32(pack + 4), 5);
+	CHECK_INT(so_get_u32(pack + 12), 0x44ba4800);
+	static const char profile[] = "{\"uid\":\"demo\",\"rank\":{\"ratingOrdinal\":2191.75,\"ratingUpdateCount\":9,\"dailyGlobalPlacement\":32}}";
+	SoMmRank rank = {0};
+	CHECK(so_mm_parse_profile_rank(profile, sizeof(profile) - 1, "other", &rank) < 0);
+	CHECK_INT(so_mm_parse_profile_rank(profile, sizeof(profile) - 1, "demo", &rank), 0);
+	so_mm_pack_profile_rank(css, &rank, 1);
+	CHECK_INT(css[0], 3);
+	CHECK_INT(css[1], 1);
+	CHECK_INT(css[2], 19);
+	CHECK_INT(so_get_u32(css + 7), 9);
+	so_mm_pack_profile_rank(css, &rank, 2);
+	CHECK_INT(css[1], 2);
+	CHECK_INT(css[2], 0);
+	/* Badges use ports, even if the local player is in the second slot. */
+	r.players[0].port = 2;
+	r.players[1].port = 1;
+	so_mm_pack_ranks(&r, badges, NULL);
+	CHECK_INT(badges[0], 255);
+	CHECK_INT(badges[1], 8);
+
 	CHECK_INT(r.stage_count, 2);
 	/* (and each service's parser takes only its own type) */
 	CHECK(so_mm_parse_match(match, sizeof(match) - 1, &r, text, sizeof(text), latest, sizeof(latest)) < 0);

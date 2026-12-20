@@ -7,6 +7,7 @@ typedef int (*SoRankedHttpRead)(void *source, u32 offset, u8 *out, u32 size);
 
 /* Caller must own the TLS/TCP stream for the entire call. A non-NULL upload
  * source supplies a prepared gzip stream. The body and source are exclusive.
+ * A NULL body and upload callback with size zero performs a GET.
  * The request body and reply buffer must not overlap.
  * Returns the HTTP status and replaces reply_size with the body length.
  * Returns -1 on transport, framing, or buffer errors. No redirects. */
