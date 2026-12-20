@@ -422,3 +422,24 @@ and five status events against the private TLS fixture. It retried Game 1
 after HTTP 503, and the fixture accepted the identical retry without
 counting a second game. Both sides agreed on the set and all 1,984 frame
 checksum comparisons matched. The fixture did not request an upload.
+
+### Stage screen load and audio
+
+On the wired Wii, loading the 1,046,369-byte `GameSetup_gui.dat` archive
+from storage took 522–548 ms in earlier runs. The EXI transfer holds
+off game interrupts, which can repeat the last audio buffer.
+
+The Ranked Lab build prioritizes this archive in the existing 6 MiB
+RAM cache. The four Pokémon Stadium transformations retain first
+priority. With the pinned archives, the ordinary stage-select archive
+(`MnSlMap.usd`) falls back to storage.
+
+With the original text canvas and the new preload, a three-game
+private set completed. Each stage GUI load took 8 ms, all 4,581 frame
+checksum comparisons matched, and the player heard no crashing noise.
+
+The instruction-line rendering issue remains. The higher render link
+did not fix the text and a test of that candidate hit a texture assertion
+before Game 2. The candidate was removed. Separately, a prior run read
+3,811,401 bytes of vanilla `MnSlChr.usd` when returning to character
+select. The stage GUI preload does not change that disc read.
