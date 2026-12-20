@@ -70,7 +70,7 @@ static void send_step(SoGamePrepStep step)
 
 /* Drive the EXI lockstep path with a scripted controller. Only Dolphin
  * emulates Melee, so there is no P2 state checksum to report. */
-static int inputs(u8 delay)
+static int inputs(u8 delay, u8 stage)
 {
 	u32 frame = 1, start = so_time_ms(), changed = 0;
 	u64 next = so_time_us();
@@ -118,10 +118,33 @@ static int inputs(u8 delay)
 	puts("lab: testing in-game rejection");
 	command(ban, sizeof(ban));
 	command(stadium, sizeof(stadium));
+	so_put_u32(report + 2, 360);
+	so_put_u32(report + 6, 1);
+	report[14] = 1;
+	report[15] = 2;
+	report[16] = 0xff;
+	so_put_u16(report + 0x47, stage);
+	for (unsigned port = 0; port < 4; port++) {
+		u8 *player = report + 0x15 + port * 9;
+		u8 *info = report + 0x39 + port * 0x24;
+		player[0] = port < 2 ? 0 : 3;
+		player[1] = port;
+		so_put_u32(player + 2, 0x41480000); /* 12.5 damage */
+		info[0x60] = 8 + port;
+		info[0x63] = port;
+		info[0x62] = 4;
+		so_put_u16(info + 0x70, 200 + port);
+	}
 	command(report, sizeof(report));
 	puts("lab: testing post-game acceptance");
 	command(ban, sizeof(ban));
 	command(stadium, sizeof(stadium));
+	/* Melee supplies two bytes of backing memory with a one-byte DMA.
+	 * This probe stops early, so the end mode is abnormal. */
+	u8 completion[] = {0xC2, 1};
+	if (so_exi_request_size(completion[0]) != sizeof(completion))
+		return 1;
+	command(completion, 1);
 	return 0;
 }
 
@@ -154,7 +177,9 @@ static int start_game(u8 stage, u8 mario_color)
 	}
 	printf("lab: final EXI stage %u characters 8 2 colors %u 0 seed %u\n",
 		stage, mario_color, so_get_u32(state + 5));
-	return inputs(state[9]);
+	u8 status[] = {0xC4, 20};
+	command(status, sizeof(status));
+	return inputs(state[9], stage);
 }
 
 static int strikes(void)
@@ -235,8 +260,11 @@ int main(int argc, char **argv)
 		if (state[3] != 1 || state[4] != 0 || strncmp((char *)state + 0x38e, id, 51))
 			break;
 		printf("lab: EXI ready P2 vs P1 %s\n", id);
-		if (mode == SO_MODE_RANKED)
+		if (mode == SO_MODE_RANKED) {
+			u8 status[] = {0xC4, 10};
+			command(status, sizeof(status));
 			return strikes();
+		}
 		/* Leave time to capture the real opponent's game setup screen. */
 		so_sleep_us(3000000);
 		return 0;

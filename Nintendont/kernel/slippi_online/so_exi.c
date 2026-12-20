@@ -3323,6 +3323,82 @@ static int unstash_for(u32 len)
 }
 
 #ifdef LAB_PREP
+/* Record the game's own reports on the existing Lab diagnostic stream.
+ * The Mac verifies them against Dolphin after the set. No account fields,
+ * file writes or additional network calls in the EXI handler. */
+static void lab_report(const u8 *p, u32 len)
+{
+	if (x.mode != SO_MODE_RANKED || !x.have_client)
+		return;
+	const char *id = so_client_match()->match_id;
+#ifdef SO_WII_RANKED_LIVE
+	if (p[0] == CMD_REPORT_GAME && len == 369 && p[1] == SO_MODE_RANKED && x.last_frame) {
+		if (p[15] == 7 && so_client_state() == SO_CLIENT_CONNECTED) {
+			SoSyncedState state = {0};
+			strlcpy(state.match_id, id, sizeof(state.match_id));
+			state.game_index = so_get_u32(p + 6);
+			state.tiebreak_index = so_get_u32(p + 10);
+			state.seconds_remaining = so_get_u32(p + 17);
+			for (unsigned i = 0; i < 4; i++) {
+				state.stocks_remaining[i] = p[0x1B + i * 9];
+				state.current_health[i] = so_get_u16(p + 0x1C + i * 9);
+			}
+			so_client_lock();
+			so_np_send_synced_state(&state);
+			so_client_unlock();
+		}
+		so_client_lab_report(id, p, 369);
+	} else if ((p[0] == CMD_REPORT_SET_COMPLETE && (len == 1 || len == 2)) ||
+		   (p[0] == CMD_REPORT_MATCH_STATUS_UPDATE && len == 2)) {
+		so_client_lab_report(id, p, 2);
+	}
+#else
+	const char prefix[] = "mode.ranked-lab-";
+	if (strncmp(id, prefix, sizeof(prefix) - 1))
+		return;
+	const char *num = id + sizeof(prefix) - 1;
+	if (!*num)
+		return;
+	for (const char *c = num; *c; c++)
+		if (*c < '0' || *c > '9')
+			return;
+	if (p[0] == CMD_REPORT_GAME && len == 369 && p[1] == SO_MODE_RANKED && x.last_frame) {
+#ifdef SO_WII_LOBBY
+		so_client_lab_report(id, p, 369);
+#endif
+		so_log("lab-report %s game %u %u %u %d %u %u %d", num,
+			(unsigned)so_get_u32(p + 2), (unsigned)so_get_u32(p + 6),
+			(unsigned)so_get_u32(p + 10), (int)(s8)p[14],
+			(unsigned)so_get_u16(p + 0x39 + 0x0e), (unsigned)p[15], (int)(s8)p[16]);
+		/* The Lab receiver decodes damage as a big-endian IEEE float.
+		 * Keep the original bits and leave identities out of the log. */
+		for (unsigned port = 0; port < 4; port++) {
+			const u8 *result = p + 0x15 + port * 9;
+			const u8 *info = p + 0x39 + port * 0x24;
+			so_log("lab-player %s %u %u %u %u %08x %u %u %u %u", num,
+				(unsigned)so_get_u32(p + 6), port, (unsigned)result[0],
+				(unsigned)result[1], (unsigned)so_get_u32(result + 2),
+				(unsigned)info[0x60], (unsigned)info[0x63],
+				(unsigned)info[0x62], (unsigned)so_get_u16(info + 0x70));
+		}
+	} else if (p[0] == CMD_REPORT_MATCH_STATUS_UPDATE && len == 2) {
+#ifdef SO_WII_LOBBY
+		so_client_lab_report(id, p, 2);
+#endif
+		so_log("lab-report %s status %u", num, (unsigned)p[1]);
+	} else if (p[0] == CMD_REPORT_SET_COMPLETE && (len == 1 || len == 2)) {
+		/* Melee writes endMode but requests a one-byte transfer.
+		 * EXI.c synchronizes both bytes via so_exi_request_size. */
+#ifdef SO_WII_LOBBY
+		so_client_lab_report(id, p, 2);
+#endif
+		so_log("lab-report %s end %u", num, (unsigned)p[1]);
+	} else {
+		so_log("lab-report %s invalid %u %u", num, (unsigned)p[0], (unsigned)len);
+	}
+#endif
+}
+
 /* A report opens the next stage selection. Keep last_frame intact as the
  * game still polls inputs after reporting, before the next frame one. */
 static void lab_prepare(const u8 *p, u32 len)
@@ -3714,7 +3790,7 @@ void so_exi_write(const u8 *request, u32 dma_len)
 		on_premade_text(request, cmd == CMD_PREMADE_TEXT_LOAD);
 		break;
 	case CMD_GET_RANK:
-#ifdef LAB_PREP
+#if defined(LAB_PREP) && !defined(SO_WII_RANKED_LIVE)
 		/* SlippiCSS reads this before a search sets x.mode. Only the
 		 * private Lab client has a sample profile. No opponent or delta. */
 		{
@@ -3731,6 +3807,7 @@ void so_exi_write(const u8 *request, u32 dma_len)
 		break;
 	case CMD_REPORT_GAME:
 #ifdef LAB_PREP
+		lab_report(request, dma_len);
 		if (x.mode == SO_MODE_RANKED && x.have_client && x.last_frame && dma_len == 369)
 			x.lab_between_games = 1;
 #endif
@@ -3755,8 +3832,13 @@ void so_exi_write(const u8 *request, u32 dma_len)
 	case CMD_OVERWRITE_SELECTIONS:
 	case CMD_GP_COMPLETE_STEP:
 #endif
+		break;
 	case CMD_REPORT_SET_COMPLETE:
 	case CMD_REPORT_MATCH_STATUS_UPDATE:
+#ifdef LAB_PREP
+		lab_report(request, dma_len);
+#endif
+		break;
 	case CMD_PLAY_MUSIC:
 	case CMD_STOP_MUSIC:
 	case CMD_CHANGE_MUSIC_VOLUME:

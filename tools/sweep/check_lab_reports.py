@@ -1,5 +1,6 @@
 """Offline cross-check for normal two-player Lab sets. No network or account input."""
 
+import argparse
 import re
 import struct
 import sys
@@ -21,7 +22,36 @@ def require(ok, reason):
         raise ValueError(reason)
 
 
-def check(run):
+def verify_reports(wii, match, reports, end_mode=0):
+    """Compare the ordered Lab events. Never infer completion from the score."""
+    number = match.removeprefix("mode.ranked-lab-")
+    require(
+        match == f"mode.ranked-lab-{number}" and number.isdecimal(), "invalid Lab ID"
+    )
+    expected = []
+    for i, report in enumerate(reports, 1):
+        expected.extend(
+            [
+                f"{number} status {9 + i}",
+                f"{number} status {19 + i}",
+                f"{number} game " + " ".join(map(str, report)),
+            ]
+        )
+    expected.append(f"{number} end {end_mode}")
+    actual = [
+        line.partition("lab-report ")[2].strip()
+        for line in wii.splitlines()
+        if "lab-report " in line
+    ]
+    for index, (got, want) in enumerate(zip(actual, expected), 1):
+        require(got == want, f"Wii event {index} disagrees, expected {want}")
+    require(
+        len(actual) == len(expected),
+        f"expected {len(expected)} Wii events, got {len(actual)}",
+    )
+
+
+def check(run, *, require_reports=True):
     wii = (run / "P2.log").read_text(errors="replace")
     dolphin = (run / "P1.log").read_text(errors="replace")
     matches = END.findall(dolphin)
@@ -85,12 +115,21 @@ def check(run):
         max(wins) == 2 and timeline == expected + ["complete"],
         "incomplete or out-of-order set",
     )
+    if require_reports or "lab-report " in wii:
+        verify_reports(wii, match, reports)
     return wins
 
 
 if __name__ == "__main__":
-    if len(sys.argv) < 2:
-        raise SystemExit("Pass one or more build/mac/bridge-* directories")
-    for folder in sys.argv[1:]:
-        a, b = check(Path(folder))
-        print(f"{Path(folder).name} verified P1 {a}–{b} P2")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--legacy",
+        action="store_true",
+        help="Allow older logs without Wii result events",
+    )
+    parser.add_argument("runs", type=Path, nargs="+")
+    args = parser.parse_args()
+    for folder in args.runs:
+        a, b = check(folder, require_reports=not args.legacy)
+        scope = "legacy allowed" if args.legacy else "Wii + Dolphin + replay"
+        print(f"{folder.name} verified P1 {a}–{b} P2 ({scope})")

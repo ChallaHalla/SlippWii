@@ -437,6 +437,11 @@ void so_mmws_poll(void)
 	}
 }
 
+int so_mmws_busy(void)
+{
+	return sp && S.running;
+}
+
 void so_mmws_stop(void)
 {
 	if (!sp)

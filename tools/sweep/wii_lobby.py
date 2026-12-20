@@ -3,8 +3,11 @@
 import argparse
 import asyncio
 import ipaddress
+import random
+import secrets
 import subprocess
 import tempfile
+from contextlib import AsyncExitStack
 from pathlib import Path
 
 import mac_lobby as lab
@@ -25,20 +28,55 @@ def private(value):
 
 
 class Bridge(asyncio.DatagramProtocol):
-    def __init__(self, peer):
+    def __init__(self, peer, profile=None, seed=0):
         self.peer = peer
         self.count = 0
+        self.dropped = 0
         self.other = None
+        self.profile = profile
+        self.random = random.Random(seed)
+        self.last_due = 0
+        self.pending = set()
+
+    def connection_lost(self, exc):
+        for timer in self.pending:
+            timer.cancel()
+        self.pending.clear()
 
     def connection_made(self, transport):
         self.transport = transport
 
     def datagram_received(self, data, addr):
         if addr == self.peer and self.other:
-            self.other.transport.sendto(data, self.other.peer)
-            self.count += 1
-            if self.count == 1:
-                print("Received UDP on port", self.peer[1], flush=True)
+            if self.profile is None:
+                self.forward(data)
+                return
+            delay, jitter, loss = self.profile
+            if self.random.random() < loss:
+                self.dropped += 1
+                return
+            loop = asyncio.get_running_loop()
+            due = max(
+                self.last_due,
+                loop.time() + (delay + self.random.uniform(0, jitter)) / 1000,
+            )
+            self.last_due = due
+
+            def deliver():
+                self.pending.discard(timer)
+                if self.other:
+                    self.forward(data)
+
+            timer = loop.call_at(due, deliver)
+            self.pending.add(timer)
+
+    def forward(self, data):
+        if self.other.transport.is_closing():
+            return
+        self.other.transport.sendto(data, self.other.peer)
+        self.count += 1
+        if self.count == 1:
+            print("Received UDP on port", self.peer[1], flush=True)
 
 
 class Logs(asyncio.DatagramProtocol):
@@ -76,8 +114,14 @@ async def main(args):
 
     async with serve(wii_queue, host, 43180, close_timeout=2):
         number = 1
+        # A Wii can retain a partial report after a lobby stops. Use a
+        # distinct range per hardware session, including after a restart.
+        match_base = 0 if args.selftest else secrets.randbelow(10**10) * 1000
         while number <= args.sets:
-            match = lab.Match(number)
+            match = lab.Match(
+                match_base + number, check_join=args.selftest and args.ranked
+            )
+            match.set_number = number
             joined = asyncio.Event()
 
             async def accept(ws, match=match, joined=joined):
@@ -104,7 +148,7 @@ async def main(args):
 async def play(args, host, wii, match, joined, available):
     run = Path(tempfile.mkdtemp(dir=lab.LAB, prefix="bridge-"))
     (run / "replays").mkdir()
-    print(f"Set {match.number}/{args.sets}", run, flush=True)
+    print(f"Set {match.set_number}/{args.sets}", run, flush=True)
 
     async def mac_queue(ws):
         await lab.queue(
@@ -112,8 +156,21 @@ async def play(args, host, wii, match, joined, available):
         )
 
     loop = asyncio.get_running_loop()
-    a, b = Bridge((LOCAL, 41101)), Bridge((wii, 41102))
+    profile = (25, 5, 0.01) if getattr(args, "moderate_network", False) else None
+    seed = getattr(args, "network_seed", 1) + (match.set_number - 1) * 2
+    a = Bridge((LOCAL, 41101), profile, seed)
+    b = Bridge((wii, 41102), profile, seed + 1)
+    if profile:
+        print(
+            f"Relay: 25 ms each way, 0–5 ms extra jitter, 1% loss, seeds {seed}/{seed + 1}",
+            flush=True,
+        )
     sockets, procs = [], []
+    receiver = None
+    drop_at = None
+    recovered = False
+    injection = getattr(args, "drop_first_game", False) and match.set_number == 1
+    result_stack = AsyncExitStack()
     try:
         for protocol, address in [
             (a, (LOCAL, 41103)),
@@ -125,6 +182,23 @@ async def play(args, host, wii, match, joined, available):
             )
             sockets.append(transport)
         a.other, b.other = b, a
+        https = getattr(args, "https_reports", False)
+        if https:
+            from wii_https_receiver import HttpsResultReceiver
+
+            receiver = HttpsResultReceiver(wii, match.number, run)
+            await result_stack.enter_async_context(await receiver.listen(host))
+        elif not injection and (
+            getattr(args, "direct_reports", False)
+            or getattr(args, "check_submission", False)
+        ):
+            from wii_result_receiver import Receiver
+
+            receiver = Receiver(wii, match.number, run)
+            await result_stack.enter_async_context(
+                await asyncio.start_server(receiver.handle, host, 43181)
+            )
+
         async with serve(mac_queue, LOCAL, 0, close_timeout=2) as server:
             available.set()
             print("Waiting for P2 to search", lab.label, flush=True)
@@ -152,14 +226,58 @@ async def play(args, host, wii, match, joined, available):
                     break
                 if args.selftest and (peer.poll() is not None or second >= 50):
                     break
-                if args.sets > 1:
+                if args.sets > 1 or (args.ranked and not args.selftest):
                     log = (run / "P1.log").read_bytes()
+                    if injection:
+                        if (
+                            drop_at is None
+                            and b"Status: game_start_1" in log
+                            and a.count > 600
+                            and b.count > 600
+                        ):
+                            a.other = b.other = None
+                            drop_at = loop.time()
+                            print(
+                                "Stopped gameplay traffic in both directions. Leave the Wii running.",
+                                flush=True,
+                            )
+                        if drop_at is not None:
+                            wii_log = (
+                                (run / "P2.log").read_bytes()
+                                if (run / "P2.log").exists()
+                                else b""
+                            )
+                            lost = (
+                                b"client: connected -> disconnected" in wii_log
+                                or b"exi: no input from the opponent for 7 s; disconnecting"
+                                in wii_log
+                            )
+                            idle = (
+                                b"client: disconnected -> idle" in wii_log
+                                or b"client: connected -> idle" in wii_log
+                            )
+                            if lost and idle:
+                                recovered = True
+                                print(
+                                    "Wii detected loss and returned to idle.",
+                                    flush=True,
+                                )
+                                break
+                            if loop.time() - drop_at > 45:
+                                raise SystemExit(
+                                    "Wii recovery after traffic loss was not confirmed"
+                                )
+                            continue
                     if (
                         b"Reporting set completion:" in log
                         and b"Connection cleanup completed"
                         in log.split(b"Reporting set completion:", 1)[1]
                     ):
                         print("Set reported. Saving final diagnostics.", flush=True)
+                        if receiver:
+                            await asyncio.wait_for(
+                                receiver.acknowledged.wait(), 40 if https else 8
+                            )
                         await asyncio.sleep(3)
                         break
                     if b"Netplay client cleanup complete" in log:
@@ -178,6 +296,7 @@ async def play(args, host, wii, match, joined, available):
                 second += 1
     finally:
         match.cancel()
+        await result_stack.aclose()
         for t in sockets:
             t.close()
         for p in procs:
@@ -189,10 +308,59 @@ async def play(args, host, wii, match, joined, available):
                 p.kill()
                 p.wait()
         print("Forwarded datagrams from P1 and P2", a.count, b.count)
+        if profile:
+            print("Dropped datagrams from P1 and P2", a.dropped, b.dropped, flush=True)
     if args.selftest:
         if not a.count or not b.count or peer.returncode:
             raise SystemExit("Incomplete bridge run")
         lab.verify(run, lab.mode)
+    elif injection and not match.cancelled:
+        if not recovered:
+            raise SystemExit("Traffic loss and Wii recovery were not both observed")
+    elif args.ranked and not match.cancelled:
+        from check_lab_reports import check
+
+        try:
+            p1, p2 = check(run)
+            if https:
+                receiver.verify()
+                print(
+                    "Wii HTTPS reports matched Dolphin and the replays. Retry verified.",
+                    flush=True,
+                )
+            elif receiver:
+                from wii_result_receiver import compare_batch
+
+                wii_log = (run / "P2.log").read_text(errors="replace")
+                events = []
+                for line in wii_log.splitlines():
+                    if "lab-report " in line:
+                        events.append(line.partition("lab-report ")[2].strip())
+                    elif "lab-player " in line:
+                        events.append(
+                            "player " + line.partition("lab-player ")[2].strip()
+                        )
+                compare_batch(run, events)
+                print("Direct Wii report matches the diagnostic trace.", flush=True)
+                if getattr(args, "check_submission", False):
+                    from lab_result_submission import verify_console_submission
+
+                    games, statuses = await asyncio.to_thread(
+                        verify_console_submission, run
+                    )
+                    print(
+                        f"Local service accepted {games} games and {statuses} statuses, "
+                        "including retry and the requested replay.",
+                        flush=True,
+                    )
+        except (ValueError, OSError, SystemExit) as error:
+            print(f"Set unverified ({run.name}): {error}", flush=True)
+            if https or getattr(args, "check_submission", False):
+                raise SystemExit(1) from error
+        else:
+            print(
+                f"Wii reports, Dolphin and replays agree: P1 {p1}–{p2} P2", flush=True
+            )
 
 
 if __name__ == "__main__":
@@ -209,9 +377,54 @@ if __name__ == "__main__":
     )
     parser.add_argument("--screenshots", action="store_true")
     parser.add_argument(
+        "--https-reports", action="store_true", help="Verify direct Wii HTTPS reports"
+    )
+    parser.add_argument(
+        "--moderate-network",
+        action="store_true",
+        help="Add 25 ms one-way delay, up to 5 ms jitter, and one percent loss",
+    )
+    parser.add_argument("--network-seed", type=int, default=1)
+    parser.add_argument(
+        "--drop-first-game",
+        action="store_true",
+        help="Interrupt gameplay traffic in set one, then verify a fresh set",
+    )
+    parser.add_argument(
+        "--direct-reports",
+        action="store_true",
+        help="Receive direct reports from the Wii Lab build",
+    )
+    parser.add_argument(
+        "--check-submission",
+        action="store_true",
+        help="Verify and submit the direct Wii report to the loopback fixture after each set",
+    )
+    parser.add_argument(
         "--sets", type=int, default=1, help="Number of consecutive private Ranked sets"
     )
     try:
-        asyncio.run(main(parser.parse_args()))
+        args = parser.parse_args()
+        if args.check_submission and (not args.wii_ip or not args.ranked):
+            parser.error("--check-submission requires --wii-ip and --ranked")
+        if args.drop_first_game and (
+            not args.wii_ip or not args.ranked or args.sets != 2
+        ):
+            parser.error("--drop-first-game requires a wired Ranked run with --sets 2")
+        if args.moderate_network and (
+            not args.wii_ip or not args.ranked or args.drop_first_game
+        ):
+            parser.error(
+                "--moderate-network requires a Wii Ranked run without a forced disconnect"
+            )
+        if args.https_reports and (
+            not args.wii_ip
+            or not args.ranked
+            or args.drop_first_game
+            or args.check_submission
+            or args.direct_reports
+        ):
+            parser.error("--https-reports requires a separate Wii Ranked run")
+        asyncio.run(main(args))
     except KeyboardInterrupt:
         pass

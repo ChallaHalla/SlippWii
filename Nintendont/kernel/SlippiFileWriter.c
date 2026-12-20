@@ -1,3 +1,4 @@
+#include "slippi_online/so_ranked_upload.h"
 #include "SlippiFileWriter.h"
 #include "SlippiMemory.h"
 #include "alloc.h"
@@ -248,6 +249,9 @@ static u32 SlippiHandlerThread(void *arg)
 	dbgprintf("Slippi Thread ID: %d\r\n", thread_get_id());
 
 	static SlpGameReader reader;
+#ifdef SO_WII_RANKED_LIVE
+	char ranked_path[56];
+#endif
 	static u8 readBuf[READ_BUF_SIZE];
 	static u64 memReadPos = 0;
 
@@ -370,6 +374,9 @@ static u32 SlippiHandlerThread(void *arg)
 
 				gameStartTime = GetCurrentTime();
 				char *fileName = generateFileName();
+#ifdef SO_WII_RANKED_LIVE
+				strlcpy(ranked_path, fileName, sizeof(ranked_path));
+#endif
 				FRESULT fileOpenResult = openReplay(&currentFile, fileName);
 				if (fileOpenResult != FR_OK)
 				{
@@ -453,6 +460,9 @@ static u32 SlippiHandlerThread(void *arg)
 					else
 					{
 						currentFileOpen = false;
+#ifdef SO_WII_RANKED_LIVE
+						so_ranked_replay_closed(ranked_path);
+#endif
 						if (replaysLED)
 							flashLED();
 					}

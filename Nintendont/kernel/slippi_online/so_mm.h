@@ -146,6 +146,7 @@ int so_mmws_start(const SoConfig *config, const SoUser *user, const SoSearch *se
 	const SoStun *stun);
 void so_mmws_poll(void);
 void so_mmws_stop(void);
+int so_mmws_busy(void);
 SoMmState so_mmws_state(void);
 const char *so_mmws_error(void);
 const char *so_mmws_latest_version(void);

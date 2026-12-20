@@ -3,9 +3,12 @@ set -eu
 cd "$(dirname "$0")/../.."
 out="$PWD/build/wii-lab"
 case "${2:-}" in
+    --production) out="$out/production" ;;
+    --report-tls) out="$out/report-tls" ;;
+    --transport) out="$out/transport" ;;
     --latency) out="$out/latency" ;;
     "") ;;
-    *) echo "Usage: $0 MAC_IP [--latency]" >&2; exit 2 ;;
+    *) echo "Usage: $0 MAC_IP [--latency|--transport|--report-tls|--production]" >&2; exit 2 ;;
 esac
 mkdir -p "$out"
 : "${1:?pass the Mac LAN IPv4 address}"

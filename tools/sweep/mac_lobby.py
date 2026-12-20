@@ -35,7 +35,8 @@ if mixed:
 
 
 class Match:
-    def __init__(self, number=1):
+    def __init__(self, number=1, *, check_join=False):
+        self.check_join = check_join
         self.number = number
         self.players = {}
         self.ready = asyncio.Event()
@@ -61,6 +62,47 @@ class Match:
             closed.cancel()
             await asyncio.gather(paired, closed, return_exceptions=True)
         return not self.cancelled
+
+
+def check_ranked_join(msg, seat):
+    """Dolphin v3.7.0 loopback fixture only. Never log the request or identity."""
+    if set(msg) != {
+        "type",
+        "user",
+        "search",
+        "appVersion",
+        "port",
+        "ipAddressLan",
+        "candidates",
+        "natType",
+    }:
+        raise ValueError("join field set")
+    user = msg["user"]
+    if (
+        not isinstance(user, dict)
+        or set(user) != {"uid", "playKey", "displayName", "connectCode"}
+        or not all(isinstance(v, str) for v in user.values())
+    ):
+        raise ValueError("identity shape")
+    if (
+        msg["type"] != "join"
+        or msg["search"] != {"mode": 0, "connectCode": []}
+        or type(msg["search"]["mode"]) is not int
+    ):
+        raise ValueError("ranked search")
+    if msg["appVersion"] != "3.7.0":
+        raise ValueError("client version")
+    port = 41101 + seat
+    if (
+        type(msg["port"]) is not int
+        or msg["port"] != port
+        or msg["ipAddressLan"] != f"127.0.0.1:{port}"
+    ):
+        raise ValueError("local endpoint")
+    if msg["natType"] != "unknown" or msg["candidates"] != [
+        {"ip": "127.0.0.1", "port": port, "type": "host"}
+    ]:
+        raise ValueError("loopback candidates")
 
 
 default_match = Match()
@@ -91,6 +133,12 @@ async def queue(ws, *, seat=None, endpoints=None, joined=None, match=default_mat
     ):
         print("Rejected unexpected account or port", flush=True)
         return
+    if match.check_join:
+        check_ranked_join(msg, i)
+        print(
+            f"P{i + 1} matches the Dolphin 3.7.0 Ranked loopback join fixture.",
+            flush=True,
+        )
     try:
         await ws.send(
             json.dumps(
@@ -291,6 +339,9 @@ async def main():
 
 
 def verify_game(run, wii):
+    from check_lab_reports import verify_reports
+    from lab_result_submission import wii_players
+
     # slp_compare keeps the last copy of each frame after any rollbacks.
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     from slp_compare import index
@@ -314,6 +365,19 @@ def verify_game(run, wii):
         start[0x8C],
         int.from_bytes(start[0x13D:0x141], "big"),
     )
+    verify_reports(
+        wii.decode(errors="replace"),
+        "mode.ranked-lab-1",
+        [(360, 1, 0, 1, actual[0], 2, -1)],
+        end_mode=1,
+    )
+    players = wii_players(wii.decode(errors="replace"), "mode.ranked-lab-1")
+    if players != {
+        (1, port): (0 if port < 2 else 3, port, 12.5, 8 + port, port, 4, 200 + port)
+        for port in range(4)
+    }:
+        raise SystemExit("Synthetic report player stats disagree")
+    print("Verified synthetic game report, four player records and abnormal set end.")
     if expected != actual:
         raise SystemExit(f"Game setup differs: EXI {expected}, replay {actual}")
     with (run / "card/buttons.csv").open() as trace:

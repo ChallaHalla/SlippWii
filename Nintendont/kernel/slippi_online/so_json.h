@@ -75,6 +75,7 @@ void so_jw_array_end(SoJsonWriter *w);
 void so_jw_key(SoJsonWriter *w, const char *key);
 void so_jw_string(SoJsonWriter *w, const char *value);
 void so_jw_long(SoJsonWriter *w, long value);
+void so_jw_decimal6(SoJsonWriter *w, unsigned whole, unsigned fraction);
 void so_jw_bool(SoJsonWriter *w, int value);
 /* Returns the text length, or -1 when it did not fit. */
 int so_jw_finish(SoJsonWriter *w);

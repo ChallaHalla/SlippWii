@@ -18,6 +18,14 @@
 #include "so_selftest.h"
 #include "so_socket.h"
 #include "so_util.h"
+#ifdef SO_WII_LOBBY
+#include "so_tcp.h"
+#ifdef SO_WII_REPORT_TLS
+#include "so_ranked_http.h"
+#include "so_ranked_report.h"
+#include "so_ranked_upload.h"
+#endif
+#endif
 #include "string.h"
 #include "enet/enet.h"
 
@@ -504,6 +512,182 @@ void so_client_log_tick(void)
  * no more network (so_client_close). */
 static volatile int stopping, stopped_io, closing, closed, flush_asked;
 
+#ifdef SO_WII_LOBBY
+/* A bounded batch for a best-of-three. Only send after returning to CSS,
+ * when the matchmaking worker has released the shared TCP connection. */
+typedef struct {
+	u8 bytes[1280];
+	char id[96];
+	u32 size, attempts, next_ms;
+#ifdef SO_WII_REPORT_TLS
+	u32 sent;
+#ifdef SO_WII_RANKED_LIVE
+	char upload_url[2048];
+#endif
+#endif
+	int sealed, overflow;
+} LabResults;
+static LabResults *lab_results;
+
+void so_client_lab_report(const char *id, const u8 *record, u32 size)
+{
+	so_mutex_lock(&c.lock);
+	if (!lab_results) {
+		lab_results = so_malloc(sizeof(*lab_results));
+		if (!lab_results) {
+			so_mutex_unlock(&c.lock);
+			return;
+		}
+		memset(lab_results, 0, sizeof(*lab_results));
+	}
+	if (!lab_results->sealed) {
+		if (strcmp(lab_results->id, id)) {
+			memset(lab_results, 0, sizeof(*lab_results));
+			strlcpy(lab_results->id, id, sizeof(lab_results->id));
+		}
+		if (size + 2 > sizeof(lab_results->bytes) - lab_results->size) {
+			lab_results->overflow = 1;
+		} else {
+			so_put_u16(lab_results->bytes + lab_results->size, size);
+			memcpy(lab_results->bytes + lab_results->size + 2, record, size);
+			lab_results->size += size + 2;
+		}
+		if (record[0] == 0xC2) {
+			lab_results->sealed = !lab_results->overflow;
+			if (lab_results->overflow)
+				so_log("lab submit: too many events");
+			so_event_signal(&c.wake);
+		}
+	}
+	so_mutex_unlock(&c.lock);
+}
+
+#ifdef SO_WII_REPORT_TLS
+/* Called from NetworkThread after matchmaking releases the shared stream.
+ * Send one event per tick. A retry resumes at the same event. */
+static int submit_lab_event(u32 addr)
+{
+#ifndef SO_WII_RANKED_LIVE
+	static const u8 root[] = { LAB_REPORT_ROOT };
+#endif
+#ifdef SO_WII_RANKED_LIVE
+	const char *disc_hash = RANKED_ISO_HASH;
+	const char *hostname = "internal.slippi.gg";
+	u16 port = 443;
+	const u8 *trust = NULL;
+	if (so_resolve(hostname, &addr) < 0)
+		return -1;
+#else
+	const char *disc_hash = "00000000000000000000000000000000";
+	const char *hostname = "ranked-lab.local";
+	u16 port = 43182;
+	const u8 *trust = root;
+#endif
+	u8 *buffers = so_malloc(4096);
+	if (!buffers)
+		return -1;
+	u32 at = lab_results->sent;
+	u32 length = so_get_u16(lab_results->bytes + at);
+	const u8 *record = lab_results->bytes + at + 2;
+	int game = record[0] == 0xBD;
+	char *body = (char *)buffers;
+	u8 *reply = buffers + 2048;
+	u32 reply_size = 2048;
+	int size = game ? so_ranked_game_body(body, 2048, &c.user, &c.match, disc_hash, record, length) :
+		so_ranked_status_body(body, 2048, &c.user, &c.match, record, length);
+	int rc = -1;
+#ifdef SO_WII_RANKED_LIVE
+	if (lab_results->upload_url[0]) {
+		if (!so_ranked_upload(lab_results->upload_url, lab_results->id, so_get_u32(record + 6),
+		    so_get_u32(record + 10))) {
+			lab_results->upload_url[0] = 0;
+			lab_results->sent += length + 2;
+			rc = lab_results->sent == lab_results->size ? 0 : 1;
+		}
+		so_log("ranked: replay upload result %d", rc);
+		goto done;
+	}
+#endif
+	if (size > 0) {
+		int http = so_ranked_https(hostname, addr, port, trust, "/graphql",
+			(u8 *)body, NULL, NULL, size, reply, &reply_size, NULL);
+		char upload[1536];
+		if (http == 200 && so_ranked_report_ack((char *)reply, reply_size, game, upload, sizeof(upload)) == 1) {
+			if (upload[0]) {
+#ifdef SO_WII_RANKED_LIVE
+				strlcpy(lab_results->upload_url, upload, sizeof(lab_results->upload_url));
+				rc = 1;
+#else
+				so_log("lab HTTPS: replay requested; uploader unavailable");
+#endif
+			} else {
+				lab_results->sent += length + 2;
+				rc = lab_results->sent == lab_results->size ? 0 : 1;
+			}
+		}
+		so_log("lab HTTPS: event %u status %d result %d", (unsigned)record[0], http, rc);
+	}
+#ifdef SO_WII_RANKED_LIVE
+done:
+#endif
+	memset(buffers, 0, 4096);
+	so_free(buffers);
+	return rc;
+}
+#endif
+
+static void submit_lab_results(void)
+{
+	#ifndef SO_WII_REPORT_TLS
+	u8 header[36] = {'S', 'L', 'R', '1'}, ack;
+	#endif
+	u32 addr = 0;
+	int rc;
+	if (!lab_results || !lab_results->sealed || c.state != SO_CLIENT_IDLE || so_mmws_busy() ||
+	    (lab_results->attempts && (s32)(so_time_ms() - lab_results->next_ms) < 0) ||
+#ifndef SO_WII_RANKED_LIVE
+	    so_parse_ipv4(LAB_REPORT_HOST, &addr) < 0)
+#else
+	    0)
+#endif
+		return;
+#ifdef SO_WII_REPORT_TLS
+	/* The match and dummy identity must still be the ones for this batch. */
+	if (strcmp(c.match.match_id, lab_results->id))
+		rc = -1;
+	else
+		rc = submit_lab_event(addr);
+	if (rc == 1) {
+		lab_results->attempts = 0;
+		return;
+	}
+#else
+	memcpy(header + 4, lab_results->id, 30);
+	so_put_u16(header + 34, lab_results->size); /* Lab ids fit in 30 bytes. */
+	rc = so_tcp_open(addr, 43181, 750, NULL);
+	if (!rc) {
+		rc = so_tcp_send(header, sizeof(header), 750);
+		if (rc == sizeof(header))
+			rc = so_tcp_send(lab_results->bytes, lab_results->size, 750);
+		if (rc == (int)lab_results->size)
+			rc = so_tcp_recv(&ack, 1, 750) == 1 && ack == 'K' ? 0 : -1;
+		else
+			rc = -1;
+		so_tcp_close();
+	}
+#endif
+	lab_results->attempts++;
+	so_log("lab submit: attempt %u result %d", (unsigned)lab_results->attempts, rc);
+	if (!rc || lab_results->attempts == 3) {
+		so_mutex_lock(&c.lock);
+		memset(lab_results, 0, sizeof(*lab_results));
+		so_mutex_unlock(&c.lock);
+	} else {
+		lab_results->next_ms = so_time_ms() + 300;
+	}
+}
+#endif
+
 static u32 NetworkThread(void *unused)
 {
 	u64 now;
@@ -567,6 +751,9 @@ static u32 NetworkThread(void *unused)
 		}
 		so_mutex_unlock(&c.lock);
 
+#ifdef SO_WII_LOBBY
+		submit_lab_results();
+#endif
 		forward_logs(0);
 		if (stopping)
 			continue;
@@ -646,8 +833,10 @@ int so_client_init(void)
 		if (!c.config.prefetch_off)
 			so_pf_init();
 	}
+#ifndef SO_WII_REPORT_TLS
 	if (c.config.selftest)
 		so_selftest_start(&c.config);
+#endif
 	return 0;
 }
 
@@ -875,6 +1064,15 @@ void so_client_find_match(const SoSearch *search)
 	/* Only the Mac test peer links this dummy-account and loopback check. */
 	extern int mac_lab_account(void);
 	refused = refused && !mac_lab_account();
+#elif defined(SO_WII_RANKED_LIVE)
+	/* The production account is used solely with the release WSS queue. */
+	refused = search->mode != SO_MODE_RANKED || strcmp(c.config.mm_url, SO_MM_URL_DEFAULT) ||
+		c.config.test_mm_addr || !c.user.uid[0] || !c.user.play_key[0];
+	if (!refused && lab_results && lab_results->sealed) {
+		set_error("Wait for Ranked reports");
+		so_mutex_unlock(&c.lock);
+		return;
+	}
 #elif defined(SO_WII_LOBBY)
 	/* The isolated lab build has a fixed private address and dummy identity. */
 	refused = (search->mode != SO_MODE_RANKED && search->mode != SO_MODE_UNRANKED) ||
@@ -897,6 +1095,12 @@ void so_client_find_match(const SoSearch *search)
 		c.search_requested = 0;
 		set_error("Update SlippWii to play online again");
 	} else if (c.state != SO_CLIENT_OFF) {
+#ifdef SO_WII_LOBBY
+		/* A new search ends the lifetime of an unfinished report. Keep
+		 * completed reports until their acknowledgment or retry limit. */
+		if (lab_results && !lab_results->sealed)
+			memset(lab_results, 0, sizeof(*lab_results));
+#endif
 		c.search = *search;
 		c.search_requested = 1;
 		c.cancel_requested = 0;

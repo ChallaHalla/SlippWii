@@ -39,7 +39,10 @@ improves.
 - **Nothing changes the feel behind the player's back.** If one game would play differently from
   the next, the player must be able to know why.
 - **Slippi's features, no more.** No new modes, menus or settings that Slippi on PC doesn't have.
-  No Ranked (Slippi's protected competitive mode). Wired connections only.
+  Wired connections only. This fork supports independent development of Ranked, including
+  manual production integration checks. Coordination with the Slippi team is optional.
+  Keep automation and simulated games local. See the
+  [integration guidance](docs/RANKED_READINESS.md#production-integration-on-this-fork).
 
 ## What is open
 

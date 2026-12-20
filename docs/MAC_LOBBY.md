@@ -241,3 +241,184 @@ until those cases have their own checks. It does not submit results.
 build/mac/venv/bin/python tools/sweep/test_lab_settings.py build/wii-lab/g_online_boot.bin
 python3 tools/sweep/check_lab_reports.py build/mac/bridge-EXAMPLE
 ```
+
+## Local result capture
+
+The reporting build records Ranked setup, game start, game result and set
+completion on the existing Lab log stream. Only the numeric suffix of the
+local match ID and numeric result fields are included. No account data or
+replays are uploaded. A one-byte set completion transfer still has two
+readable bytes because EXI.c synchronizes the command's full request size.
+
+For a wired Wii run, start the lobby with --ranked and finish the set
+normally. Wait for the verification line before starting another search.
+The Mac compares the ordered Wii reports with the Dolphin log and the saved
+replays. It marks a missing packet or an abnormal finish unverified. This
+is a diagnostic check over UDP, with no retry or authoritative rating
+service. It cannot decide a disconnect or a disputed game.
+
+Run the checker with --legacy only for recordings predating Wii result
+capture. Without that flag, the absence of result events fails the check.
+The Mac self-test supplies a synthetic game result at 360 frames and an
+abnormal set ending. It does not claim a completed set.
+
+```sh
+python3 tools/sweep/test_lab_reports.py
+python3 tools/sweep/check_lab_reports.py --legacy build/mac/bridge-EXAMPLE
+```
+
+### Wii results on 2026-12-19
+
+One wired Lab Reports session completed two consecutive sets. P2 (Wii)
+won 2–0 and 2–1. Strict validation passed for both sets. The Wii sent all
+17 expected events, including two normal set endings. All five Dolphin
+replays matched the Wii's stages, characters, costumes and starting seeds.
+The Wii reported zero differences in 11,463 frame checksum comparisons.
+This covers normal finishes against a local bot. No official server was
+contacted. Abandonment and disconnect handling still need hardware tests.
+
+## Dolphin 3.7.0 compatibility check (2026-12-19)
+
+Run the Ranked self-test above. It checks the actual queue join from each
+sandboxed client against the loopback case of the
+[3.7.0 protocol](https://github.com/project-slippi/slippi-rust-extensions/blob/934f373d3cbcbca9ea3ceb68b53bda875c96abfb/matchmaking/src/protocol.rs).
+Both clients sent the expected eight top-level fields, user field names,
+mode 0, an empty search code, version 3.7.0, and their respective local
+ports and host candidates. The fixed loopback checks apply only to this
+self-test. Do not apply them to LAN or internet addresses. No join request
+or credential is stored by this check.
+
+This does not verify production authentication, entitlement, NAT traversal,
+or acceptance of a third-party client. The upstream
+[service test](https://github.com/project-slippi/slippi-rust-extensions/blob/934f373d3cbcbca9ea3ceb68b53bda875c96abfb/matchmaking/tests/live_service.rs)
+expects a developer-provided service. Keep the Lab on dummy accounts.
+
+The two hardware sets verified the seven numeric game outcome fields and
+the sequence of status reports. Compared with the upstream
+[report types](https://github.com/project-slippi/slippi-rust-extensions/blob/934f373d3cbcbca9ea3ceb68b53bda875c96abfb/game-reporter/src/types.rs)
+and [report queue](https://github.com/project-slippi/slippi-rust-extensions/blob/934f373d3cbcbca9ea3ceb68b53bda875c96abfb/game-reporter/src/queue.rs),
+the Lab log still lacks the four player records and disc hash. No server
+acknowledgements, retries or conditional replay uploads are implemented.
+Next compare each slot's type, damage, ending stocks, fighter, costume,
+initial stocks and percent with Dolphin locally. Keep player identity
+mapping local to the dummy lobby. Separately test interrupted-game state
+exchange, abandonment and match-quality termination before evaluating
+live readiness.
+
+## Manual Wii transport check
+
+Use a card with the Lab assets already installed. This separate app uses
+the kernel's IOS DNS and TCP calls, BearSSL, and WebSocket upgrade on a
+wired Wii. The build replaces the queue worker in a disposable container,
+skips account loading, and omits the WebSocket text sender. No local lobby
+or bot runs during this check. The Mac only receives numeric diagnostics.
+
+```sh
+sh tools/sweep/build_wii_lab.sh "$(ipconfig getifaddr en0)" --transport
+python3 tools/manual/package_wii_transport.py
+python3 -u tools/manual/receive_wii_transport.py "${WII_IP:?set WII_IP}"
+```
+
+Copy only the new directory under `build/wii-lab/transport/sd/apps` into
+the card's apps directory. The destination for logs is fixed at build time.
+Launch SlippWii Transport, choose Melee, select Online → Ranked, choose a
+character and press Start once. This triggers a single production connection
+per launch. The result uses Slippi's existing error message box, including
+on success. Look for `PASS TLS and HTTP 101`. Leave the game open briefly
+so the Mac can receive the result on UDP 51450. A pass says nothing about
+account eligibility, queue acceptance or ratings.
+
+## Local result submission
+
+After a normal private set, run the following against the bridge directory
+printed by the lobby.
+
+```sh
+python3 tools/sweep/lab_result_submission.py build/mac/bridge-EXAMPLE
+```
+
+The command compares the four Wii player records for each game with Dolphin
+before sending game and status payloads to a loopback HTTP fixture. The
+fixture acknowledges the reports, returns a temporary error once after it
+records game one, and asks for that game's gzip-compressed Dolphin replay.
+The report uses a dummy identity, play key and disc hash. This checks the
+request sequence, retries, and requested upload on the Mac. The Wii still
+supplies its data through the Lab log stream. Wii HTTPS submission and Wii
+replay upload are separate implementation work.
+
+Use `--legacy-players` for the archived hardware sets recorded before the
+Wii captured per-player stats. This uses Dolphin's player stats while still
+requiring the original Wii game and set events.
+
+The first fresh Lab Results run passed strict validation. Wii P2 won 2–0.
+All eight Wii player records matched Dolphin across two games. The local
+receiver accepted two game reports and five status updates, including
+normal completion. The Mac retried Game 1 after the simulated HTTP 503
+and verified the requested Dolphin replay upload byte for byte.
+
+### Direct report delivery from the Wii
+
+Run the private lobby with `--ranked --direct-reports` and finish a set
+normally. After the console returns to character selection, it sends the
+captured EXI reports over TCP to the same private Mac address used for
+Lab logs, on port 43181. The receiver stores the first batch and
+deliberately closes before acknowledging it. It acknowledges only an
+identical retry and compares the stored bytes with the Wii's independent
+diagnostic trace. The ordinary set checker also verifies those diagnostics
+against Dolphin and the replays.
+
+This is a bounded Lab transport for normal best-of-three sets. It sends
+raw report events without credentials, uses one batch at a time, and
+gives up after three attempts. The test does not exercise the official
+result API or replay upload from Wii storage.
+
+The first direct Wii hardware run passed. The console delivered seven
+records from a normal 2–0 set. The Mac stored one batch, dropped the first
+acknowledgment, and acknowledged the identical retry. The captured batch
+matched the console's diagnostic trace and the game results agreed with
+Dolphin's logs and replays.
+
+The combined traffic-loss and reporting run passed on the wired Wii. After
+the relay stopped forwarding gameplay in both directions, the Wii detected
+the loss and returned to idle. A new search paired and finished 2–0 for
+Dolphin. The Mac verified the seven directly delivered records, acknowledged
+one identical retry, and submitted two games and five statuses to the local
+fixture using the captured Wii bytes. The replay upload used Dolphin's file.
+This tested local recovery and requeue, without production adjudication.
+
+The manual Ranked forfeit test was skipped after the Wii player reported
+that L + R + A + Start had no effect in Ranked. The player confirmed the
+shortcut works in Unranked. Deliberate Ranked forfeits remain unverified.
+
+Both Wii-generated replays from the moderate-network run were recovered
+from the Wii's USB drive. Each matched its direct report by match ID, game
+index, stage and result. The Mac then submitted the game and status reports
+and uploaded Game 1's Wii replay to the loopback fixture on request. The
+fixture verified the decompressed bytes against the original Wii file.
+This covers the console's replay format and association with result data.
+The HTTP upload ran on the Mac.
+
+### Direct HTTPS report test
+
+The separate HTTPS Lab build uses the Wii's BearSSL and IOS TCP stack to
+send captured game and status records after returning to character
+select. It connects to the private Mac on port 43182 with a build-time
+test root and dummy Lab account. The fixture simulates HTTP 503 after
+accepting Game 1 and checks that the retry has the same payload. It
+compares the received sequence and player stats against Dolphin and the
+Wii diagnostics. This test uses a dummy disc hash.
+
+The fixture replies without requesting an upload. Streaming an actual Wii
+replay still requires associating a closed replay with the report and
+feeding it into the uploader as gzip data. Production reporting and
+queueing remain separate.
+
+Run the lobby with `--wii-ip "$WII_IP" --ranked --https-reports`. Give the
+Wii time to send the reports at character select before starting another
+search.
+
+The first direct HTTPS hardware set passed. The Wii submitted two games
+and five status events against the private TLS fixture. It retried Game 1
+after HTTP 503, and the fixture accepted the identical retry without
+counting a second game. Both sides agreed on the set and all 1,984 frame
+checksum comparisons matched. The fixture did not request an upload.

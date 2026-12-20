@@ -13,17 +13,18 @@ def replace(path, before, after):
     path.write_bytes(data.replace(before.encode(), after.encode()))
 
 
-def stage(host):
+def stage(host, production=False):
     if Path.cwd() != Path("/work") or Path(".git").exists():
         raise SystemExit("Run through the isolated build script")
+    namespace = b"slipprnk" if production else b"slipplab"
     # Keep all paths the same length as the release, including the config filename.
     for path in Path("Nintendont").rglob("*"):
         if path.suffix in (".c", ".h") and "tests" not in path.parts:
             data = path.read_bytes()
             changed = (
-                data.replace(b'/slippwii"', b'/slipplab"')
-                .replace(b"/slippwii_nincfg", b"/slipplab_nincfg")
-                .replace(b"slippwii/", b"slipplab/")
+                data.replace(b'/slippwii"', b"/" + namespace + b'"')
+                .replace(b"/slippwii_nincfg", b"/" + namespace + b"_nincfg")
+                .replace(b"slippwii/", namespace + b"/")
             )
             if changed != data:
                 path.write_bytes(changed)
@@ -34,9 +35,18 @@ def stage(host):
         "(void)PrepareSlippiRTC();",
     )
     replace(loader / "menu.c", "SlippWii_Update();", "/* Lab builds never update. */")
-    replace(loader / "menu.c", '"Check for Updates"', '"LAN lab only"')
-    replace(loader / "menu.c", "[SlippWii %s]", "[SlippWii Lab %s]")
-    replace(loader / "menu.c", "Accounts_Menu();", "/* Fixed lab account. */")
+    replace(
+        loader / "menu.c",
+        '"Check for Updates"',
+        '"Ranked production"' if production else '"LAN lab only"',
+    )
+    replace(
+        loader / "menu.c",
+        "[SlippWii %s]",
+        "[SlippWii Ranked %s]" if production else "[SlippWii Lab %s]",
+    )
+    if not production:
+        replace(loader / "menu.c", "Accounts_Menu();", "/* Fixed lab account. */")
     replace(
         "Nintendont/kernel/Makefile",
         "SO_CFLAGS := -std=gnu99",
@@ -88,11 +98,56 @@ def stage(host):
         "ReconfigVideo(rmode);",
         'if (!argsboot) ShowMessageScreen("Lab: configuring video");\n\t\tReconfigVideo(rmode);',
     )
+    if production:
+        iso = Path("/out/iso-md5.txt").read_text().strip()
+        if len(iso) != 32 or any(c not in "0123456789abcdef" for c in iso):
+            raise SystemExit("Expected a verified Melee image identity")
+        replace(
+            "Nintendont/kernel/Makefile",
+            "CFLAGS	:= -mbig-endian -O3",
+            "CFLAGS	:= -DSO_WII_RANKED_LIVE -DSO_WII_REPORT_TLS -mbig-endian -Os",
+        )
+        replace(
+            so / "so_config.h",
+            "#define SO_CONFIG_H",
+            f'#define SO_CONFIG_H\n#define RANKED_ISO_HASH "{iso}"',
+        )
+        replace(
+            so / "so_config.c",
+            "n = so_read_file(SO_CONFIG_PATH, text, FILE_MAX - 1);",
+            "n = -1;",
+        )
+        replace(
+            loader / "main.c",
+            "ncfg->Config |= NIN_CFG_NETWORK;",
+            "ncfg->Config |= NIN_CFG_NETWORK | NIN_CFG_SLIPPI_REPLAYS;",
+        )
+        return
+    tls_root = Path("/out/root.hex")
+    if tls_root.is_file():
+        point = bytes.fromhex(tls_root.read_text().strip())
+        if len(point) != 65 or point[0] != 4:
+            raise SystemExit("Invalid private fixture public root")
+        replace(
+            "Nintendont/kernel/Makefile",
+            "-DSO_WII_LOBBY -std=gnu99",
+            "-DSO_WII_LOBBY -DSO_WII_REPORT_TLS -std=gnu99",
+        )
+        replace(
+            so / "so_config.h",
+            "#define SO_CONFIG_H",
+            "#define SO_CONFIG_H\n#define LAB_REPORT_ROOT "
+            + ",".join(hex(b) for b in point),
+        )
     # No credential or destination is ever taken from a card in this build.
     replace(
         so / "so_config.h",
         "#define SO_CONFIG_H",
-        '#define SO_CONFIG_H\n#define LAB_URL "ws://' + host + ':43180/v1/queue"',
+        '#define SO_CONFIG_H\n#define LAB_URL "ws://'
+        + host
+        + ':43180/v1/queue"\n#define LAB_REPORT_HOST "'
+        + host
+        + '"',
     )
     replace(
         so / "so_config.c",
@@ -123,4 +178,4 @@ if __name__ == "__main__":
         for cidr in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
     ):
         raise SystemExit("Expected a private LAN IPv4 address")
-    stage(str(host))
+    stage(str(host), "--production" in sys.argv[2:])

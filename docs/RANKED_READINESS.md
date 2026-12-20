@@ -1,9 +1,73 @@
 # Towards Ranked
 
-SlippWii plays Direct and Unranked. It does not play Ranked: the menu hides it and the kernel
-refuses a Ranked search. This is what has to be true before that changes, what is built and tested
-towards it, and what is still open. Whether SlippWii may play Ranked at all is the Slippi team's
-decision; nothing here contacts their servers in any new way, and no test contacts them at all.
+## Production integration on this fork
+
+Contributors can develop and test Ranked directly against Slippi's production services
+without first coordinating with the Slippi team. Service rules, version checks, account
+eligibility and any refusal from the service still apply.
+
+- Keep the Lab lobby, bots, automated tests and synthetic reports on private servers.
+  Leave the Lab's dummy identity and destination checks intact.
+- Run production checks separately. Start with a verified TLS and WebSocket connection
+  without credentials. Record what was tested and distinguish transport, authentication,
+  queue acceptance, gameplay and result acceptance.
+- Use the player's own eligible account for live play. Only an intentional player search
+  should enter the public queue. Never submit simulated results or queue a bot.
+  Keep play keys out of diagnostics and local proxies.
+- Before a rated set, verify complete result reporting and interruption handling locally
+  so an opponent is not left with an unresolved match.
+
+The regular release still disables Ranked. The Lab has played private sets and verified
+normal result events locally. See [Mac and Wii tests](MAC_LOBBY.md) for current evidence.
+
+## Production transport checks (2026-12-19)
+
+The Mac opened a verified WebSocket to the production matchmaking service over TLS 1.3
+and received HTTP 101. It closed without sending any application messages. A separate
+TLS-only check with Python and OpenSSL restricted to TLS 1.2, P-256, the six roots in
+`tools/make_tls_roots.py` and the suites in `so_tls.c` verified the hostname and chain
+and negotiated ECDHE-RSA-CHACHA20-POLY1305. Neither check used an account.
+
+The console result below verifies the same production endpoint through Wii hardware.
+Account eligibility, Ranked queue acceptance and result submission remain unverified.
+
+### Manual Mac check with SlippWii's own transport
+
+The build command compiles the kernel's `so_tls.c`, `so_ws.c`, `so_ws_frame.c`
+and formatting code against the host BearSSL library. macOS supplies DNS,
+TCP, timers, memory and entropy. The tool has no account reader, matching
+logic or user-selectable destination. Running the executable without the
+explicit flag exits before DNS. Keep the second command out of automation.
+
+```sh
+sh tools/manual/build_slippi_transport.sh
+build/mac/slippi-transport --production-handshake
+```
+
+One run connected in 14 ms, completed the TLS 1.2 handshake in 80 ms
+(suite 0xCCA8) and received HTTP 101 from the production queue. The
+client sent a WebSocket close frame without sending a join. These are
+single Mac observations, not Wii timing measurements. The current
+`so_ws_open` checks the HTTP status. It does not validate the server's
+WebSocket accept header. This run only establishes that the server
+accepted the upgrade request.
+
+In the queue protocol, a fresh client sends its identity with the join
+request. A successful join can lead straight to a match. Do not use a
+join followed by immediate cancellation as an account-only check.
+
+### Wii hardware check
+
+SlippWii Transport passed on a wired Wii. The Mac received the console's
+diagnostics confirming a 24 ms TCP connection, a 461 ms BearSSL TLS 1.2
+handshake (suite 0xCCA8, BearSSL error 0), and HTTP 101 from Slippi's
+production matchmaking service. The console closed after the upgrade
+without authenticating or entering the queue.
+
+## Historical assessment (November 2026)
+
+The following notes describe an earlier client. The kernel now supports TLS and WebSocket
+matchmaking, and the Lab implements stage selection and a sample rank display.
 
 ## What a guest owes the host
 
@@ -163,4 +227,41 @@ limit. Everything unhealthy came from depth, at the pings where a PC's game is u
   TLS in play cannot queue in any mode. So TLS in the kernel is on the path whatever happens to
   Ranked.
 
-All of it would be built and tested against a local server only.
+The original test plan used a local server. The current fork policy is above.
+
+### Ranked HTTP transport work
+
+The kernel has a report request encoder, acknowledgment parser, and a
+bounded HTTPS POST/PUT helper over the existing BearSSL stream. The helper
+handles length-framed replies and basic chunked replies. It streams a
+prepared gzip source for upload. Host tests covered fragmented headers and
+bodies, an empty upload acknowledgment, a temporary HTTP failure, and
+rejection of truncated or ambiguous responses.
+
+The helper has not been connected to a Wii reporting worker. The worker
+still needs to own the shared TCP stream, handle retry after a transient
+failure, and supply the closed replay as gzip data. A full Wii run remains
+pending.
+
+### Experimental production app
+
+The standalone production build uses its own `slipprnk` directory and
+the release Slippi queue. Its installer copies the existing Launcher
+account directly to SD after checking the Melee image against the hash
+compiled into the reporter. The account is excluded from build outputs.
+
+This version sends the captured game and status reports at character
+select after the set. If the service asks for a replay, it looks for a
+closed file on the secondary drive whose header matches the set, game and
+tiebreak. It streams the file as gzip to the supported Google Storage
+host. That production path has compiled successfully. Production
+matchmaking acceptance, live result processing and the requested upload
+are still unverified. Keep the replay drive attached and leave the
+console at character select after the first set so it can finish reporting.
+
+On the first live Wii run, the player reported that production Ranked
+paired them with an opponent, that they completed the set, and that it
+appeared in their Slippi profile's Ranked history. This confirms queue
+acceptance, gameplay and a recorded set on the user's console. Profile
+history alone does not identify which client reports Slippi accepted or
+whether it requested a Wii replay. Those details still need the Wii logs.

@@ -67,6 +67,9 @@ int so_client_outdated(void);
 void so_client_find_match(const SoSearch *search);
 /* Leaves the queue or the match. */
 void so_client_cancel(void);
+#ifdef SO_WII_LOBBY
+void so_client_lab_report(const char *id, const u8 *record, u32 size);
+#endif
 
 SoClientState so_client_state(void);
 const char *so_client_state_name(SoClientState state);

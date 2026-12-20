@@ -489,6 +489,15 @@ void so_jw_long(SoJsonWriter *w, long value)
 	jw_put(w, text, n);
 }
 
+/* Fixed decimal output for report values, independent of libc float formatting. */
+void so_jw_decimal6(SoJsonWriter *w, unsigned whole, unsigned fraction)
+{
+	char text[24];
+	int n = so_snprintf(text, sizeof(text), "%u.%06u", whole, fraction);
+	jw_value_prefix(w);
+	jw_put(w, text, n);
+}
+
 void so_jw_bool(SoJsonWriter *w, int value)
 {
 	jw_value_prefix(w);
