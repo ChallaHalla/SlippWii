@@ -1066,7 +1066,7 @@ void so_client_find_match(const SoSearch *search)
 	refused = refused && !mac_lab_account();
 #elif defined(SO_WII_RANKED_LIVE)
 	/* The production account is used solely with the release WSS queue. */
-	refused = search->mode != SO_MODE_RANKED || strcmp(c.config.mm_url, SO_MM_URL_DEFAULT) ||
+	refused = search->mode > SO_MODE_PARTY || strcmp(c.config.mm_url, SO_MM_URL_DEFAULT) ||
 		c.config.test_mm_addr || !c.user.uid[0] || !c.user.play_key[0];
 	if (!refused && lab_results && lab_results->sealed) {
 		set_error("Wait for Ranked reports");
