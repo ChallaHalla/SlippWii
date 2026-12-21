@@ -14,6 +14,17 @@ real Wii (with a GameCube controller, on a CRT if you like), against players on 
 **Join the [SlippWii Discord](https://discord.gg/ytSjxmknHx)** to get help, find opponents to test
 with and help improve the project.
 
+## Ranked on this fork
+
+**[Set up SlippWii Ranked](docs/RANKED.md)** for public Ranked on
+`online-works`. Use the dedicated Homebrew app, a wired Wii, an eligible
+Slippi account and the matching Melee ISO on SD. Connect a second drive
+over USB for replays. The guide covers first installs, manual updates
+and the Mac build requirements.
+
+The installation, account and update instructions below cover the
+standard SlippWii release.
+
 ## What works
 
 | | |
@@ -21,7 +32,7 @@ with and help improve the project.
 | **Rollback netcode** | Yes, the way Slippi Dolphin does it. |
 | **Direct**, **Unranked** | Work. |
 | **Teams**, **Party** | Work, with four players as on Slippi Dolphin. The Wii can't use rollback with four players, so in these modes your own inputs have extra delay, more on slower connections. Your opponents aren't affected. |
-| **Ranked** | **Not available.** Ranked is Slippi's protected competitive mode, so SlippWii leaves it out. |
+| **Ranked** | Experimental in [SlippWii Ranked](docs/RANKED.md). Disabled in the standard release. |
 | Input delay | Set on the Wii, with the **Delay Frames** − / + buttons on the online character select screen. |
 | Rumble, ping display | Switches on the online character select screen. The ping shows in the top left corner during a game, as on Slippi Dolphin. |
 | Quick chat, connect code history | Work as on Slippi Dolphin. |

@@ -177,7 +177,7 @@ or `remotes > 1`: a game against one opponent takes none of these paths.
 ## Match quality
 
 Slippi's development source ends a Ranked match when its "match quality" debt reaches 30
-(`so_mq.h` has the rule). SlippWii does not play Ranked, but counts the same debt for every game
+(`so_mq.h` has the rule). SlippWii counts the same debt for every game
 and says in its log how the game would have been judged: a `quality:` line for an unhealthy
 interval and for the one that reaches the limit, and two `game quality` lines at a game's end.
 `tools/sweep/match_quality.py` scores the same games for the PC opponent.

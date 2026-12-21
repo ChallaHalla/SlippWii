@@ -3,6 +3,20 @@
 How to get a player's data, what is in it, and how to read it. Written for whoever looks into a
 report, a person or Claude.
 
+## Ranked on online-works
+
+Check the [Ranked setup](RANKED.md) first. For the documented SD setup,
+use `SD:/slipprnk/logs/` wherever this page says `slippwii/logs/`.
+Check `newest.txt`, `reports.txt` and the relevant `crash-N.txt` or
+`desync-N.txt`. For a missing result or rank refresh, enable **Diagnostic
+Log** under **Slippi Settings** before starting Melee. After the set,
+let reporting finish at character select, then check the latest
+`log-N.txt` for the replay drive status, report retries and upload result.
+
+Record the build commit, app name, stage, game number and last screen
+shown. Review logs for private information before sharing them. Never
+send the whole `slipprnk/` directory, account files or a play key.
+
 ## What to ask the player for
 
 1. **The `slippwii/logs` folder from the SD card, zipped.** Every report is in it. Nothing in it

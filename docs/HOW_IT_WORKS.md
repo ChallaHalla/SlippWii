@@ -156,11 +156,14 @@ SlippWii is not Slippi's own client, and plays against people who are on it. Thr
 - **The same judgement of a game.** Slippi's development source ends a Ranked match by a "match
   quality" debt: every 2.5 seconds the worst of the game's speed, its average rollback depth and
   its freezes adds to it or takes from it, and 30 ends the match. SlippWii counts the same debt in
-  every game (`so_mq.c`) and writes into its log how Slippi would have judged it. Nothing is ended
-  by it: SlippWii does not play Ranked. `tools/sweep/match_quality.py` gives the PC opponent's
+  every game (`so_mq.c`) and writes into its log how Slippi would have judged it. The local counter
+  does not end a match. `tools/sweep/match_quality.py` gives the PC opponent's
   score of the same games.
 
 ### Updates
+
+The [Ranked app](RANKED.md#update-an-existing-install) uses manual
+updates. The following describes the standard app.
 
 *Check for Updates* runs in the loader, before any game (`loader/source/update.c`), on the network
 the Wii already has for online play.

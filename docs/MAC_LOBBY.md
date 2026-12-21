@@ -1,5 +1,9 @@
 # Two local Dolphin clients on macOS
 
+For public matches, follow [Play Ranked on a Wii](RANKED.md). This page
+covers private testing with dummy accounts. Keep real account files out
+of the Lab and use the dedicated production installer for public play.
+
 This test runs the installed Slippi Dolphin 3.7.0 twice with fresh home and User
 directories. The matchmaking server binds to loopback. The macOS sandbox restricts
 both clients to local networking and denies access to the usual Dolphin account

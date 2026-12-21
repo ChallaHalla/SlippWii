@@ -2,6 +2,9 @@
 
 2026-11-14. For the Slippi team and anyone who plays against a Wii.
 
+This report describes the November build. For the experimental Ranked
+app on this fork, see [Play Ranked on a Wii](RANKED.md).
+
 SlippWii runs Slippi's netplay on a real Wii (a fork of Slippi Nintendont, open source). Its
 players meet Slippi Dolphin players in Direct and Unranked, and from 1.6.0 in Teams and Party (a
 section of their own, below). It does not play Ranked: the option is

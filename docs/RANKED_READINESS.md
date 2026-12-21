@@ -1,4 +1,8 @@
-# Towards Ranked
+# Ranked implementation and test status
+
+**[Player setup and requirements](RANKED.md)** covers the production
+app, hardware, accounts, storage, installation and updates. This page
+records engineering evidence and remaining checks.
 
 Use `online-works` as the base branch for Ranked feature work on this fork.
 
@@ -233,7 +237,7 @@ limit. Everything unhealthy came from depth, at the pings where a PC's game is u
   flags `a7`, the link's state 3). A Wii U's Wii mode has not been looked at; a console whose
   settings cannot be read is not refused.
 
-## What Ranked itself needs (not built)
+## Original Ranked implementation checklist (historical)
 
 - **Game set-up between the games of a set** (stage strikes and picks): EXI `0xBF`, `0xC0`, `0xC1`
   and netplay packet `0x85` (docs/EXI_DEVICE_SPEC.md).
@@ -259,10 +263,9 @@ prepared gzip source for upload. Host tests covered fragmented headers and
 bodies, an empty upload acknowledgment, a temporary HTTP failure, and
 rejection of truncated or ambiguous responses.
 
-The helper has not been connected to a Wii reporting worker. The worker
-still needs to own the shared TCP stream, handle retry after a transient
-failure, and supply the closed replay as gzip data. A full Wii run remains
-pending.
+The production reporting worker uses the shared TCP stream after
+matchmaking releases it. A requested replay upload still needs
+end-to-end verification on Wii.
 
 ### Experimental production app
 
@@ -275,10 +278,8 @@ This version sends the captured game and status reports at character
 select after the set. If the service asks for a replay, it looks for a
 closed file on the secondary drive whose header matches the set, game and
 tiebreak. It streams the file as gzip to the supported Google Storage
-host. That production path has compiled successfully. Production
-matchmaking acceptance, live result processing and the requested upload
-are still unverified. Keep the replay drive attached and leave the
-console at character select after the first set so it can finish reporting.
+host. Keep the replay drive attached and leave the console at character
+select after the set so it can finish reporting.
 
 On the first live Wii run, the player reported that production Ranked
 paired them with an opponent, that they completed the set, and that it
@@ -305,15 +306,14 @@ sample rank.
 Mac checks covered tier thresholds, port order, placement counts, a
 missing rank, and a profile response for the wrong player. The production
 profile endpoint returned the expected fields with the Wii's TLS 1.2
-roots and suites in a Mac check. Rendering on a wired Wii remains to be
-verified.
+roots and suites in a Mac check. The player subsequently confirmed that their badge
+and rating appeared on the Wii character select screen.
 
 ### Follow-up after the rank preview
 
 The Mac preview used Slippi Dolphin, loopback matchmaking, and two dummy
 profiles. It showed the local Gold 2 badge, division, and rating on ranked
 character select, and Gold 2 and Platinum 2 badges on stage striking.
-The two screenshots are in `Downloads/SlippWii Rank Preview` on the Mac.
 
 The updated production build accepts Ranked, Unranked, Direct, Teams,
 and Party. A host check exercised the production search gate and join
@@ -321,10 +321,9 @@ request for all five modes. The loopback Unranked test paired the Wii
 client with Dolphin. Both host unit configurations passed 842 checks
 each, and the production Wii build completed.
 
-The Mac has `Downloads/SlippWii Ranked - All Online Modes.zip`, which
-contains the replacement `apps/SlippWii-Ranked/boot.dol` for the existing
-SD installation. The SD card was absent when the package was made.
-Preserve the installed `slipprnk` directory and account file.
+For [app-only updates](RANKED.md#update-an-existing-install), preserve
+the installed `slipprnk` directory and account file. The following
+checks were planned for the all-modes build.
 
 1. Install the updated `boot.dol` and check a public Unranked queue from
    the Wii. Check a Direct match, a Teams lobby, and a Party game with
@@ -335,7 +334,7 @@ Preserve the installed `slipprnk` directory and account file.
    replay upload requested by the service. The earlier set was visible in
    profile history, which does not identify the reporting client.
 3. Compare the audio and time to character select after the last game on
-   the same Wii and SD card with the all-modes ZIP above and the new
+   the same Wii and SD card with the earlier all-modes build and the new
    character-select cache build.
    The player described a crash-like sound. In an earlier private Ranked
    test, 2.309 seconds elapsed between the result report and the Slippi

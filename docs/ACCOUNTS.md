@@ -1,5 +1,12 @@
 # Several accounts on one Wii
 
+**Playing [SlippWii Ranked](RANKED.md)?** Its active login is
+`SD:/slipprnk/user.json` and its saved accounts are in `SD:/slipprnk/accounts/`.
+Use those paths in place of `slippwii/` below. The standard account copier
+targets the standard app. Sign in through Launcher and use the Ranked
+installer or copy your own login to the Ranked folder. Keep both the
+active login and saved accounts private. Ranked does not run Lucky Stats.
+
 Most players have one Slippi account, and for them nothing here changes: it is signed in, and Melee
 starts as before. This page is for a Wii that several people play on.
 

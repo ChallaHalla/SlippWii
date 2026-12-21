@@ -1,5 +1,11 @@
 # Building SlippWii
 
+For the `online-works` production app, follow the
+[Ranked build and install guide](RANKED.md#build-and-install-from-source-on-a-mac).
+It uses the pinned assembly checkouts below, a separate Docker toolchain
+and the hash of your Melee image. The Windows commands here build the
+standard app with Ranked disabled.
+
 The build runs on Windows 10/11 from **Git Bash**, with **Python 3.14** (the toolchain fetcher uses
 its `compression.zstd`).
 
