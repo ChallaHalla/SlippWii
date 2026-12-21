@@ -880,20 +880,23 @@ static void test_gct(void)
 static void test_disc_files(void)
 {
 	static u8 arena[0x20000];
-	static u8 disc[0x6000];
-	static const char *const names[] = { "GrPs1.dat", "GrPs2.dat", "GrPs3.dat", "GrPs4.dat", "GrPs.dat" };
-	const u32 fst = 0x1000, count = 6, strings = fst + count * 12;
+	static u8 disc[0x6800];
+	static const char *const names[] = { "GrPs1.dat", "GrPs2.dat", "GrPs3.dat", "GrPs4.dat", "GrPs.dat", "MnSlChr.usd",
+		"PlMhNr.dat", "PlMh.dat", "PlMhAJ.dat" };
+	const u32 fst = 0x1000, count = 1 + sizeof(names) / sizeof(names[0]), strings = fst + count * 12;
 	u32 i, str = 0;
 	u8 got[0x300];
 	CHECK_INT(so_alloc_init(arena, sizeof(arena)), 0);
 	memset(disc, 0, sizeof(disc));
 	so_put_u32(disc + 0x424, fst);
-	so_put_u32(disc + 0x428, count * 12 + 64);
+	so_put_u32(disc + 0x428, count * 12 + 128);
 	disc[fst] = 1;	/* the root directory */
 	so_put_u32(disc + fst + 8, count);
-	for (i = 0; i < 5; i++) {
+	for (i = 0; i < count - 1; i++) {
 		u8 *e = disc + fst + (i + 1) * 12;
 		u32 at = 0x2000 + i * 0x800, size = 0x100 + i * 0x80;
+		if (i == 5 || i == 8)
+			size += 9;	/* the CSS's final disc read includes DMA padding */
 		so_put_u32(e, str);
 		so_put_u32(e + 4, at);
 		so_put_u32(e + 8, size);
@@ -913,6 +916,23 @@ static void test_disc_files(void)
 		CHECK(same);
 	}
 	CHECK_INT(so_files_size("GrPs.dat"), 0);	/* the disc serves the rest itself */
+	CHECK_INT(so_files_size("MnSlChr.usd"), 0);
+	u32 css_offset, css_size = so_files_css_archive(&css_offset);
+#ifdef SO_WII_LOBBY
+	CHECK_INT(css_offset, 0x4800);
+	CHECK_INT(css_size, 0x3A0);
+#else
+	CHECK_INT(css_offset, 0);
+	CHECK_INT(css_size, 0);
+#endif
+#ifdef SO_WII_ASYNC_CSS
+	u32 ranked_offset, ranked_size = so_files_ranked_archive(&ranked_offset);
+	CHECK_INT(ranked_offset, 0x5000);
+	CHECK_INT(ranked_size, 0x1520);
+	disc[fst + 9 * 12] = 1;	/* one required archive is absent */
+	so_files_preload();
+	CHECK_INT(so_files_ranked_archive(&ranked_offset), 0);
+#endif
 	test_set_disc(NULL, 0);
 }
 

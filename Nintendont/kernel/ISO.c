@@ -20,6 +20,7 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #include "slippi_online/so_platform.h"
 #include "slippi_online/so_prefetch.h"
 #include "slippi_online/so_exi.h"
+#include "slippi_online/so_files.h"
 #include "Config.h"
 #include "ISO.h"
 #include "FST.h"
@@ -54,6 +55,48 @@ static u32 DataCacheOffset = 0;
 static u8 *DCCache = CACHE_START;
 static u32 DCacheLimit = CACHE_SIZE;
 static DataCache DC[CACHE_MAX];
+static DataCache RankedCSS;
+#ifdef SO_WII_ASYNC_CSS
+/* Separate cache lines for the ARM's status and the PPC's menu request.
+ * Keep the addresses in sync with tools/ppc/ranked_css_wait.s. */
+#define RANKED_CSS_STATUS 0x13003600
+#define RANKED_CSS_REQUEST 0x13003620
+enum { CSS_BYPASS, CSS_WAITING, CSS_READY, CSS_FAILED };
+static DataCache RankedFighter;
+static u32 ranked_loaded;
+
+static void ranked_css_status(u32 status)
+{
+	write32(RANKED_CSS_STATUS, status);
+	sync_after_write((void *)RANKED_CSS_STATUS, 32);
+}
+
+/* The prefetch thread gives the disc back between chunks. Publish the cache
+ * entry under the filesystem lock only after the entire file is readable. */
+void ISOReadRankedBackground(void)
+{
+	if (!CacheInited || !RankedFighter.Data || RankedFighter.Size || !ISOFileOpen)
+		return;
+	sync_before_read((void *)RANKED_CSS_REQUEST, 32);
+	if (!ranked_loaded && !read32(RANKED_CSS_REQUEST))
+		return;
+	so_fs_lock();
+	u32 offset, size = so_files_ranked_archive(&offset);
+	u32 len = size - ranked_loaded;
+	if (len > 0x10000)
+		len = 0x10000;
+	if (!ISOReadInto(RankedFighter.Data + ranked_loaded, len, offset + ranked_loaded)) {
+		RankedFighter.Data = NULL;
+		ranked_css_status(CSS_FAILED);
+		so_log("disc: background PlMh archive read failed");
+	} else if ((ranked_loaded += len) == size) {
+		RankedFighter.Size = size;
+		ranked_css_status(CSS_READY);
+		so_log("disc: background PlMh archives ready (%u bytes)", (unsigned)size);
+	}
+	so_fs_unlock();
+}
+#endif
 
 extern u32 USBReadTimer;
 static FIL GameFile;
@@ -498,6 +541,14 @@ void ISOSetupCache()
 	DCCache = CACHE_START;
 	DCacheLimit = CACHE_SIZE;
 	/* Setup Caching */
+	RankedCSS.Size = 0;
+#ifdef SO_WII_ASYNC_CSS
+	RankedFighter = (DataCache){0};
+	ranked_loaded = 0;
+	write32(RANKED_CSS_REQUEST, 0);
+	sync_after_write((void *)RANKED_CSS_REQUEST, 32);
+	ranked_css_status(CSS_BYPASS);
+#endif
 	if(TRIGame)
 	{
 		//AMBB buffer is before cache
@@ -538,6 +589,28 @@ void ISOSetupCache()
 				DCacheLimit -= SO_FILE_CACHE_SIZE;
 				so_ppc_scratch_free = 0;
 			}
+			/* Keep the post-set CSS archive across disc cache turnovers.
+			 * Leave at least 1 MiB for ordinary reads and keep rollback's
+			 * scratch allocation above intact. */
+			u32 offset, size = so_files_css_archive(&offset);
+			if (size && DCacheLimit >= size + 0x100000) {
+				u8 *data = DCCache + DCacheLimit - size;
+				if (so_disc_read(offset, data, size) == 0) {
+					DCacheLimit -= size;
+					RankedCSS = (DataCache){ offset, size, data };
+					so_log("disc: kept MnSlChr.usd in RAM (%u bytes)", (unsigned)size);
+				}
+			} else if (size) {
+				so_log("disc: no room to keep MnSlChr.usd in RAM");
+			}
+#ifdef SO_WII_ASYNC_CSS
+			size = so_files_ranked_archive(&offset);
+			if (size && DCacheLimit >= size + 0x100000 && !so_client_config()->prefetch_off) {
+				DCacheLimit -= size;
+				RankedFighter = (DataCache){ offset, 0, DCCache + DCacheLimit };
+				ranked_css_status(CSS_WAITING);
+			}
+#endif
 		}
 	}
 	dbgprintf("DCCache: %X, DCacheLimit: %X\r\n", DCCache, DCacheLimit);
@@ -596,6 +669,23 @@ const u8 *ISORead(u32* Length, u32 Offset)
 	}
 	u32 i;
 
+#ifdef SO_WII_ASYNC_CSS
+	if (RankedFighter.Size && Offset >= RankedFighter.Offset) {
+		u32 within = Offset - RankedFighter.Offset;
+		if (within < RankedFighter.Size && *Length <= RankedFighter.Size - within) {
+			iso_cache_hits++;
+			return RankedFighter.Data + within;
+		}
+	}
+#endif
+	if (RankedCSS.Size && Offset >= RankedCSS.Offset) {
+		u32 within = Offset - RankedCSS.Offset;
+		if (within < RankedCSS.Size && *Length <= RankedCSS.Size - within) {
+			iso_cache_hits++;
+			return RankedCSS.Data + within;
+		}
+	}
+
 	for( i = 0; i < CACHE_MAX; ++i )
 	{
 		if(DC[i].Size == 0) continue;
@@ -620,6 +710,18 @@ const u8 *ISORead(u32* Length, u32 Offset)
 	{	//pre-load data, guessing
 		u32 OriLength = *Length;
 		while((*Length += OriLength) < 0x10000) ;
+	}
+
+	/* A read larger than the rolling cache must stay below the pinned archive. */
+	if ((RankedCSS.Size
+#ifdef SO_WII_ASYNC_CSS
+	    || RankedFighter.Offset
+#endif
+	    ) && *Length > DCacheLimit) {
+		if (*Length > DI_READ_BUFFER_LENGTH)
+			*Length = DI_READ_BUFFER_LENGTH;
+		ISOReadDirect(DI_READ_BUFFER, *Length, Offset64);
+		return DI_READ_BUFFER;
 	}
 
 	// case we ran out of positions

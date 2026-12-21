@@ -278,6 +278,10 @@ async def play(args, host, wii, match, joined, available):
                             await asyncio.wait_for(
                                 receiver.acknowledged.wait(), 40 if https else 8
                             )
+                        if args.rank_refresh:
+                            await asyncio.wait_for(receiver.profile_refreshed.wait(), 15)
+                            if not receiver.initial_profile:
+                                raise SystemExit("Initial Wii profile lookup was not observed")
                         await asyncio.sleep(3)
                         break
                     if b"Netplay client cleanup complete" in log:
@@ -324,6 +328,14 @@ async def play(args, host, wii, match, joined, available):
             p1, p2 = check(run)
             if https:
                 receiver.verify()
+                if args.rank_refresh:
+                    wii_log = (run / "P2.log").read_text(errors="replace")
+                    profiles = [
+                        line for line in wii_log.splitlines()
+                        if "ranked: profile request finished" in line and "(status 1)" in line
+                    ]
+                    if len(profiles) < 2:
+                        raise ValueError("Wii did not confirm both profile responses")
                 print(
                     "Wii HTTPS reports matched Dolphin and the replays. Retry verified.",
                     flush=True,
@@ -380,6 +392,9 @@ if __name__ == "__main__":
         "--https-reports", action="store_true", help="Verify direct Wii HTTPS reports"
     )
     parser.add_argument(
+        "--rank-refresh", action="store_true", help="Verify both local Wii profile requests"
+    )
+    parser.add_argument(
         "--moderate-network",
         action="store_true",
         help="Add 25 ms one-way delay, up to 5 ms jitter, and one percent loss",
@@ -405,6 +420,8 @@ if __name__ == "__main__":
     )
     try:
         args = parser.parse_args()
+        if args.rank_refresh and (not args.https_reports or args.sets != 1):
+            parser.error("--rank-refresh requires --https-reports and one set")
         if args.check_submission and (not args.wii_ip or not args.ranked):
             parser.error("--check-submission requires --wii-ip and --ranked")
         if args.drop_first_game and (

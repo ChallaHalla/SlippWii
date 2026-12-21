@@ -67,7 +67,7 @@ int so_client_outdated(void);
 void so_client_find_match(const SoSearch *search);
 /* Leaves the queue or the match. */
 void so_client_cancel(void);
-#ifdef SO_WII_RANKED_LIVE
+#if defined(SO_WII_LOBBY) && defined(SO_WII_REPORT_TLS)
 void so_client_rank_profile(u8 reply[16]);
 #endif
 #ifdef SO_WII_LOBBY

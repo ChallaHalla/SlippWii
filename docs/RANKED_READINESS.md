@@ -313,8 +313,34 @@ Preserve the installed `slipprnk` directory and account file.
    rating after the set reports. Check the Wii logs for its report and any
    replay upload requested by the service. The earlier set was visible in
    profile history, which does not identify the reporting client.
-3. Compare the audio from the last game through the score-reporting screen
-   with Dolphin. The player reported a missing cue at that point on Wii.
-   Its cause and a fix remain open. The earlier stage-load buzz was
-   addressed by preloading the setup archive. Stage-striking instruction
-   text still needs a fix. See [Stage screen load and audio](MAC_LOBBY.md#stage-screen-load-and-audio).
+3. Compare the audio and time to character select after the last game on
+   the same Wii and SD card with the all-modes ZIP above and the new
+   character-select cache build.
+   The player described a crash-like sound. In an earlier private Ranked
+   test, 2.309 seconds elapsed between the result report and the Slippi
+   character-select GUI load. Eight game reads of `MnSlChr.usd` accounted
+   for 3,811,424 of 3,835,744 requested disc bytes in that interval.
+   The cache loads this archive at boot so those reads can use RAM.
+   Enable Diagnostic Log for both builds and repeat with at least two
+   sets per build. Check the updated build's log with
+   `rg -F 'disc: kept MnSlChr.usd in RAM' /Volumes/"YOUR SD"/slipprnk/logs/log-*.txt`
+   (substitute the mounted card's name). The audio and timing still need
+   Wii measurements. Stage-striking instruction text still needs a fix.
+   See [Stage screen load and audio](MAC_LOBBY.md#stage-screen-load-and-audio).
+
+In the follow-up Wii run, the kernel logged 3,811,424 bytes of
+`MnSlChr.usd` cached at boot. The player still heard the buzz when the
+rank first appeared and after the set. The automatic disc report captured
+a 554 ms command for 53,536 bytes early in the boot, but ended before the
+set. A separate report from the previous build recorded a 500 ms command
+for 237,792 bytes during submission. All logged HTTPS requests in that
+submission returned HTTP 200, and the batch finished on its first attempt.
+The rank lookup and submissions run on the network thread, and the game's
+rank query returns the status already in memory.
+
+With Diagnostic Log enabled, the next build records disc offsets and
+separate filesystem lock and read/copy times for reads taking at least
+50 ms. It also records when each rank lookup finishes. Keep logging on
+through the first rank display and the post-set refresh so one log covers
+both sounds. After the refresh, return to the Homebrew Channel to let the
+log finish writing.

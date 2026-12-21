@@ -208,8 +208,14 @@ int so_ranked_https(const char *host, u32 addr, u16 port, const u8 *test_root, c
 	so_tls_set_test_root(test_root);
 	int opened = so_tls_open(host, addr, port, 1, HTTP_TIMEOUT_MS, cancel);
 	so_tls_set_test_root(NULL);
+#ifdef SO_WII_ASYNC_CSS
+	SoTlsStats timing;
+	so_tls_stats(&timing);
+	so_log("ranked: HTTPS open %d, TCP %u ms, TLS %u ms, TLS error %d",
+		opened, (unsigned)timing.connect_ms, (unsigned)timing.handshake_ms, so_tls_error());
+#endif
 	if (opened < 0)
-		return -1;
+		return opened;
 	if (so_tls_write(reply, head) != head)
 		goto done;
 	if (upload) {

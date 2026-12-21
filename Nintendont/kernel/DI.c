@@ -358,8 +358,8 @@ void DIInterrupt()
 	// good (its AlarmHandlerForTimeout): the next file never loads. A command that took a good part
 	// of that is worth a line.
 	if (DI_IRQ == true && TimerDiffTicks(di_started) > 1898437 / 2 && ++di_slow_commands)
-		so_log("di: a command took %u ms (command %08x, %u bytes)", (unsigned)(TimerDiffTicks(di_started) / 1898),
-			(unsigned)read32(DI_CMD_0), (unsigned)read32(DI_CMD_0 + 8));
+		so_log("di: a command took %u ms (command %08x, %u bytes, arg %08x)", (unsigned)(TimerDiffTicks(di_started) / 1898),
+			(unsigned)read32(DI_CMD_0), (unsigned)read32(DI_CMD_2), (unsigned)read32(DI_CMD_1));
 	DI_IRQ = false;
 	di_done = read32(HW_TIMER);
 }
@@ -894,7 +894,14 @@ u32 DIReadThread(void *arg)
 				di_offset = (u32)di_msg->ioctl.buffer_in;
 				u32 Offset = 0;
 				u32 Length = di_length;
+				// Time the filesystem wait separately from fetching and copying the data.
+				bool trace_read = so_diag_log_setting();
+				u32 wait_started = trace_read ? read32(HW_TIMER) : 0;
+#ifdef SO_WII_ASYNC_CSS
+				u32 lock_holder = trace_read ? so_fs_lock_holder() : 0;
+#endif
 				so_fs_lock();	// Slippi Online: FatFS is shared with the EXI device
+				u32 read_started = trace_read ? read32(HW_TIMER) : 0;
 				for (Offset = 0; Offset < di_length; Offset += Length)
 				{
 					// NOTE: ISOShift64 is applied in the RealDI and ISO readers.
@@ -914,7 +921,17 @@ u32 DIReadThread(void *arg)
 					}
 					memcpy( di_dest + Offset, di_src, Length > di_length ? di_length : Length );
 				}
+				u32 read_finished = trace_read ? read32(HW_TIMER) : 0;
 				so_fs_unlock();
+				if (trace_read && read_finished - wait_started >= 50 * 1898)
+					so_log("di: read %u bytes at %08x, wait %u ms, read/copy %u ms",
+						(unsigned)di_length, (unsigned)di_offset,
+						(unsigned)((read_started - wait_started) / 1898),
+						(unsigned)((read_finished - read_started) / 1898));
+#ifdef SO_WII_ASYNC_CSS
+				if (trace_read && read_started - wait_started >= 50 * 1898)
+					so_log("di: filesystem lock caller at queue entry %08x", (unsigned)lock_holder);
+#endif
 				if(di_msg->ioctl.command == 0)
 				{
 					DoPatches(di_dest, di_length, di_offset);

@@ -25,6 +25,9 @@ bool ISOInit();
 void ISOClose();
 bool ISOReadInto(void *Buffer, u32 Length, u32 Offset);
 void ISOSetupCache();
+#ifdef SO_WII_ASYNC_CSS
+void ISOReadRankedBackground(void);
+#endif
 const u8 *ISORead(u32* Length, u32 Offset);
 void ISOSeek(u32 Offset);
 

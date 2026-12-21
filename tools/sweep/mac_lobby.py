@@ -15,7 +15,7 @@ from websockets.exceptions import ConnectionClosed
 
 HOME = Path.home()
 LAB = Path(__file__).resolve().parents[2] / "build/mac"
-APP = HOME / "Library/Application Support/Slippi Launcher/netplay/Slippi Dolphin.app"
+APP = Path(os.getenv("SLIPPI_DOLPHIN_APP", HOME / "Library/Application Support/Slippi Launcher/netplay/Slippi Dolphin.app"))
 ISO = Path(os.getenv("SLIPPWII_ISO", HOME / "ISOs/Super Smash Bros. Melee (v1.02).iso"))
 accounts = [
     {

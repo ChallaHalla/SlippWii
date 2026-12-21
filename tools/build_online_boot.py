@@ -174,6 +174,8 @@ def main():
     ap.add_argument('--show-ranked', action='store_true',
                     help='tests: the Online Play menu shows Ranked (the list with six options; the kernel '
                          'still refuses a Ranked search)')
+    ap.add_argument('--async-ranked-css', action='store_true',
+                    help='Lab only: wait in the online menu for the background Ranked file read')
     ap.add_argument('--no-xfb-wait', action='store_true',
                     help="tests: HSD's frame buffer wait as the game has it (without tools/ppc/xfb_wait.s), so the "
                          "visual buffer fix of Slippi's codes sets its own flag: offline timing only")
@@ -197,6 +199,10 @@ def main():
                                      defines=['LAB_RANK_DISPLAY'] if args.show_ranked else [])
         reporter += c2(CSS_DELAY_HOOK, bytes(css_delay))
     reporter += c2(ONLINE_MENU_HOOK, assemble(ROOT / 'tools/ppc/online_menu.s', SHOW_RANKED=int(args.show_ranked)))
+    if args.async_ranked_css:
+        wait = ROOT / 'tools/ppc/ranked_css_wait.s'
+        reporter += c2(0x80229860, assemble(wait, ENTRY=1))
+        reporter += c2(0x8022985C, assemble(wait, ENTRY=0))
     reporter += c2(EXIT_HOOK, assemble(ROOT / 'tools/ppc/exit.s', TEST=int(args.test_exit)))
     reporter += poke(DVD_TIMEOUT_HANDLER, 0x4E800020)  # blr
     if not args.no_xfb_wait:

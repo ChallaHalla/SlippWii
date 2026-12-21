@@ -170,6 +170,9 @@ void so_fs_unlock(void);
 /* Someone waits for the FatFS lock now (the disc, the prefetch, a save): the problem reports's writes
  * give way (so_logfile.c) */
 int so_fs_wanted(void);
+#ifdef SO_WII_ASYNC_CSS
+u32 so_fs_lock_holder(void);
+#endif
 void so_fs_diag(void);
 
 /* A file of the boot drive kept open (for reads while the game runs, with

@@ -21,8 +21,12 @@ powerpc-eabi-objcopy -O binary -j .text /tmp/canvas.o /out/canvas.bin
 powerpc-eabi-as -mgekko tools/sweep/lab_counterpick.s -o /tmp/counterpick.o
 powerpc-eabi-objcopy -O binary -j .text /tmp/counterpick.o /out/counterpick.bin
 python3 tools/check_exi_layout.py
-if [ "${2:-}" = --latency ]; then
+if [ "${2:-}" = --production-async-css ]; then
+    python3 tools/build_online_boot.py --show-ranked --async-ranked-css
+elif [ "${2:-}" = --latency ]; then
     python3 tools/build_online_boot.py --show-ranked --latency --no-ping-display
+elif [ "${2:-}" = --async-css ]; then
+    python3 tools/build_online_boot.py --show-ranked --async-ranked-css
 else
     python3 tools/build_online_boot.py --show-ranked
 fi

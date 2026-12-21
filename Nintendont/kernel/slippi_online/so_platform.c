@@ -555,6 +555,13 @@ int so_fs_wanted(void)
 	return fs_waiter != 0;
 }
 
+#ifdef SO_WII_ASYNC_CSS
+u32 so_fs_lock_holder(void)
+{
+	return fs_holder;
+}
+#endif
+
 void so_fs_diag(void)
 {
 	u32 holder = fs_holder;

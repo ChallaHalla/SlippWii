@@ -3791,7 +3791,7 @@ void so_exi_write(const u8 *request, u32 dma_len)
 		on_premade_text(request, cmd == CMD_PREMADE_TEXT_LOAD);
 		break;
 	case CMD_GET_RANK:
-#ifdef SO_WII_RANKED_LIVE
+#if defined(SO_WII_LOBBY) && defined(SO_WII_REPORT_TLS)
 		so_client_rank_profile(answer(16));
 #elif defined(LAB_PREP)
 		/* SlippiCSS reads this before a search sets x.mode. Only the

@@ -40,6 +40,12 @@ u32 so_files_optional(void);
  * online mode only: the disc cache gives that memory up then (ISO.c). */
 void so_files_preload(void);
 
+/* The Ranked CSS disc range, including DMA padding. Zero if absent. */
+u32 so_files_css_archive(u32 *offset);
+#ifdef SO_WII_ASYNC_CSS
+u32 so_files_ranked_archive(u32 *offset);
+#endif
+
 /* Fills in, for a codeset loaded at `load_address`, the branch back at the
  * end of every C2 hook, exactly as Slippi's bootloader will write it
  * (Bootloader/main.asm, Callback_ProcessGeckoCode). The bootloader stores

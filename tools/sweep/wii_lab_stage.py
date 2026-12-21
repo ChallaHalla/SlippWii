@@ -13,7 +13,7 @@ def replace(path, before, after):
     path.write_bytes(data.replace(before.encode(), after.encode()))
 
 
-def stage(host, production=False):
+def stage(host, production=False, async_css=False):
     if Path.cwd() != Path("/work") or Path(".git").exists():
         raise SystemExit("Run through the isolated build script")
     namespace = b"slipprnk" if production else b"slipplab"
@@ -105,7 +105,9 @@ def stage(host, production=False):
         replace(
             "Nintendont/kernel/Makefile",
             "CFLAGS	:= -mbig-endian -O3",
-            "CFLAGS	:= -DSO_WII_RANKED_LIVE -DSO_WII_REPORT_TLS -mbig-endian -Os",
+            "CFLAGS	:= -DSO_WII_RANKED_LIVE -DSO_WII_REPORT_TLS"
+            + (" -DSO_WII_ASYNC_CSS" if async_css else "")
+            + " -mbig-endian -Os",
         )
         replace(
             so / "so_config.h",
@@ -124,6 +126,8 @@ def stage(host, production=False):
         )
         return
     tls_root = Path("/out/root.hex")
+    if async_css and not tls_root.is_file():
+        raise SystemExit("The async CSS experiment needs the Lab HTTPS fixture root")
     if tls_root.is_file():
         point = bytes.fromhex(tls_root.read_text().strip())
         if len(point) != 65 or point[0] != 4:
@@ -133,6 +137,9 @@ def stage(host, production=False):
             "-DSO_WII_LOBBY -std=gnu99",
             "-DSO_WII_LOBBY -DSO_WII_REPORT_TLS -std=gnu99",
         )
+        # Fit the HTTPS client and its trust data in the reserved kernel regions.
+        replace("Nintendont/kernel/Makefile", "CFLAGS\t:= -mbig-endian -O3",
+                "CFLAGS\t:= -mbig-endian -Os" + (" -DSO_WII_ASYNC_CSS" if async_css else ""))
         replace(
             so / "so_config.h",
             "#define SO_CONFIG_H",
@@ -178,4 +185,8 @@ if __name__ == "__main__":
         for cidr in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
     ):
         raise SystemExit("Expected a private LAN IPv4 address")
-    stage(str(host), "--production" in sys.argv[2:])
+    stage(
+        str(host),
+        "--production" in sys.argv[2:] or "--production-async-css" in sys.argv[2:],
+        "--async-css" in sys.argv[2:] or "--production-async-css" in sys.argv[2:],
+    )

@@ -156,7 +156,7 @@ static void test_service_messages(void)
 	CHECK(so_mm_parse_profile_rank(profile, sizeof(profile) - 1, "other", &rank) < 0);
 	CHECK_INT(so_mm_parse_profile_rank(profile, sizeof(profile) - 1, "demo", &rank), 0);
 	so_mm_pack_profile_rank(css, &rank, 1);
-	CHECK_INT(css[0], 3);
+	CHECK_INT(css[0], 1); /* A profile response has no opponent rank. */
 	CHECK_INT(css[1], 1);
 	CHECK_INT(css[2], 19);
 	CHECK_INT(so_get_u32(css + 7), 9);

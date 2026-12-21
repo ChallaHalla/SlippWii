@@ -18,6 +18,8 @@ class HttpsResultReceiver:
         self.first_game = None
         self.retried = False
         self.acknowledged = asyncio.Event()
+        self.initial_profile = False
+        self.profile_refreshed = asyncio.Event()
 
     async def listen(self, host):
         certs = Path(__file__).resolve().parents[2] / "build/wii-lab/report-tls/certs"
@@ -32,6 +34,9 @@ class HttpsResultReceiver:
                 return
             async with asyncio.timeout(5):
                 head = (await reader.readuntil(b"\r\n\r\n")).split(b"\r\n")
+                if head[0] == b"GET /user/local-test-uid-p2?additionalFields=rank HTTP/1.1":
+                    await self.reply_profile(writer)
+                    return
                 if head[0] != b"POST /graphql HTTP/1.1":
                     return
                 lengths = [
@@ -59,6 +64,34 @@ class HttpsResultReceiver:
             except (OSError, TimeoutError):
                 pass
 
+    async def reply_profile(self, writer):
+        refreshed = self.acknowledged.is_set()
+        # Leave time to observe the screen while a local request is pending.
+        await asyncio.sleep(0.75)
+        rating = 1610.0 if refreshed else 1550.0
+        body = {
+            "uid": "local-test-uid-p2",
+            "rank": {
+                "ratingOrdinal": rating,
+                "ratingUpdateCount": 21 if refreshed else 20,
+            },
+        }
+        await self.write_json(writer, body)
+        print(f"Wii profile served fixture rating {rating:.1f}", flush=True)
+        if refreshed:
+            self.profile_refreshed.set()
+        else:
+            self.initial_profile = True
+
+    @staticmethod
+    async def write_json(writer, doc):
+        body = json.dumps(doc).encode()
+        writer.write(
+            f"HTTP/1.1 200 OK\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode()
+            + body
+        )
+        await writer.drain()
+
     async def reply(self, writer, query, report):
         if "reportOnlineGame(" in query:
             if report["gameIndex"] == 1:
@@ -81,12 +114,7 @@ class HttpsResultReceiver:
             data = {"reportOnlineMatchStatus": True}
         else:
             return
-        body = json.dumps({"data": data}).encode()
-        writer.write(
-            f"HTTP/1.1 200 OK\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode()
-            + body
-        )
-        await writer.drain()
+        await self.write_json(writer, {"data": data})
         if report.get("status") == "normal_completion":
             self.acknowledged.set()
 

@@ -244,6 +244,9 @@ static u32 pf_thread(void *arg)
 	for (;;) {
 		PfFile *f;
 		u32 t0, n;
+#ifdef SO_WII_ASYNC_CSS
+		ISOReadRankedBackground();
+#endif
 		if (pf.state == 0 && so_ppc_scratch_free) {
 			so_fs_lock();
 			if (pf.state == 0 && open_locked())

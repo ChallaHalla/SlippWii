@@ -208,7 +208,7 @@ int so_mm_parse_profile_rank(const char *json, u32 size, const char *uid, SoMmRa
 void so_mm_pack_profile_rank(u8 out[16], const SoMmRank *rank, u8 status)
 {
 	memset(out, 0, 16);
-	out[0] = 3; /* Show local and opponent ranks. */
+	out[0] = 1; /* This profile response contains only the local player's rank. */
 	out[1] = status;
 	if (rank->available && status == 1) {
 		u32 rating;

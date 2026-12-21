@@ -417,6 +417,70 @@ Run the lobby with `--wii-ip "$WII_IP" --ranked --https-reports`. Give the
 Wii time to send the reports at character select before starting another
 search.
 
+Use `--rank-refresh` with that command for a single set that also checks
+the rank before and after reporting. In the HTTPS Lab build, wait on
+Ranked character select until the dummy rating of 1550.0 appears, then
+start searching. After the set, wait for 1610.0. The same private HTTPS
+fixture serves both ratings with a 750 ms response delay and changes the
+rating after accepting the completion report. Note whether the buzz
+occurs before the first rating, while reporting, or when 1610.0 appears.
+The harness checks for both successful lookups in the Wii log.
+
+The first local rank load reproduced the pause before matchmaking. The Wii
+logged a 1,073 ms read at byte offset `0x4e360000`. In the test ISO that
+range is the 313,338-byte `PlMhNr.dat` archive (313,344 bytes with DMA
+padding). The profile request finished successfully in 1,795 ms. Two
+later visits to the same screen used the cached profile and did not log a
+disc command over 500 ms. The first visit overlapped both operations, so
+the local run has yet to isolate which one produced the audible pause.
+
+The `--async-css` Lab build keeps the Online Play menu running on the
+first Ranked selection while the prefetch thread reads `PlMhNr.dat` in
+64 KiB chunks. The menu opens Ranked only after the kernel publishes the
+complete archive. Backing out or changing the selection cancels the
+transition. A failed read leaves the menu available and logs the failure.
+Run the same `--https-reports --rank-refresh` lobby. From a fresh boot,
+press A once and check that the transition completes on its own, that
+audio continues while waiting, and that the first rating appears. Check
+that `disc: background PlMhNr.dat ready` precedes the first rank query in
+the Wii log. A second fresh boot can check canceling with B while the
+read is pending.
+
+In the first background-load run, `PlMhNr.dat` was ready at 53.007 s and
+the first rank query arrived at 53.369 s. The pause recurred. The disc
+command logged at 54.533 s took 908 ms and requested 16 KiB at
+`0x4e3d8000`, inside `PlMhAJ.dat`. The next candidate reads the contiguous
+range covering `PlMh.dat`, `PlMhNr.dat`, and `PlMhAJ.dat` and logs
+`disc: background PlMh archives ready` when the whole range is available.
+With the whole range cached, the next boot logged the ready message at
+169.951 s and entered Ranked. The profile lookup failed in under 1 ms and
+the Mac fixture did not receive an HTTP request. The Lab build now retries
+connection failures twice with one second between attempts and logs the
+connection result. A fresh Wii run is needed to check the lookup and the
+audio together.
+
+The successful retry build still buzzed. The archives were ready at
+54.661 s and the first rank query arrived at 55.022 s. A 16 KiB read from
+`menu01.hps` took 932 ms at 56.219 s, with no measured filesystem lock
+wait. The rank request took 1,937 ms and returned HTTP 200 at 57.041 s.
+The next Lab candidate starts the initial HTTPS lookup three seconds
+after the first rank query. Compare whether the buzz stays with screen
+entry or moves to the later request. Set submission and refresh still
+use the previous ordering.
+
+On the delayed run, character select opened without a pause or buzz.
+The rank request began at 58.143 s and finished at 59.959 s. During
+the request, a 32-byte read from `menu02.hps` waited 883 ms for the
+filesystem lock and took less than 1 ms to read and copy. The player
+heard the buzz before the rating appeared. The next Lab candidate keeps
+the delay for comparison and runs profile and report HTTPS below the
+threads that service the disc and can hold its lock. Long lock waits
+also record the caller holding the lock when the disc request arrived.
+With HTTPS at priority `0x18`, the Wii timed out on all three attempts.
+The fixture received no profile request. Each attempt lasted 5.4–5.9 s
+and returned `SO_TCP_TIMEOUT`. The next candidate uses `0x44`, just below
+disc prefetch at `0x48`, and logs TCP and TLS setup times separately.
+
 The first direct HTTPS hardware set passed. The Wii submitted two games
 and five status events against the private TLS fixture. It retried Game 1
 after HTTP 503, and the fixture accepted the identical retry without

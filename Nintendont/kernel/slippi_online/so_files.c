@@ -78,6 +78,28 @@ static int find(const char *name);
  * other ones: a desync at every transformation (seen on hardware). */
 static const char *const disc_files[] = { "GrPs1.dat", "GrPs2.dat", "GrPs3.dat", "GrPs4.dat" };
 
+static u32 css_offset, css_size;
+#ifdef SO_WII_ASYNC_CSS
+/* The US disc places these three archives together. Include the gaps so DI
+ * can also serve requests that end in sector padding or span a boundary. */
+static const char *const ranked_files[] = { "PlMh.dat", "PlMhNr.dat", "PlMhAJ.dat" };
+static u32 ranked_begin, ranked_end, ranked_found;
+
+u32 so_files_ranked_archive(u32 *offset)
+{
+	if (ranked_found != 7 || ranked_end - ranked_begin > 0xB0000)
+		return 0;
+	*offset = ranked_begin;
+	return ranked_end - ranked_begin;
+}
+#endif
+
+u32 so_files_css_archive(u32 *offset)
+{
+	*offset = css_offset;
+	return css_size;
+}
+
 /* Finds the disc_files in the disc's file table and reads them into the
  * cache; returns the bytes used. */
 static u32 preload_disc_files(u8 *cache, u32 size)
@@ -86,6 +108,11 @@ static u32 preload_disc_files(u8 *cache, u32 size)
 	u8 *fst;
 	u32 fst_offset, fst_size, count, i, used = 0;
 	int kept = 0;
+	css_offset = css_size = 0;
+#ifdef SO_WII_ASYNC_CSS
+	ranked_begin = ~0u;
+	ranked_end = ranked_found = 0;
+#endif
 	if (so_disc_read(0x400, header, sizeof(header)) < 0)
 		return 0;
 	fst_offset = so_get_u32(header + 0x24);
@@ -94,13 +121,37 @@ static u32 preload_disc_files(u8 *cache, u32 size)
 		so_log("files: no disc file table (%u bytes)", (unsigned)fst_size);
 		return 0;
 	}
-	if (so_disc_read(fst_offset, fst, fst_size) == 0 && (count = so_get_u32(fst + 8)) * 12 < fst_size) {
+	if (so_disc_read(fst_offset, fst, fst_size) == 0 && (count = so_get_u32(fst + 8)) <= (fst_size - 1) / 12) {
 		const char *names = (const char *)fst + count * 12;
 		for (i = 1; i < count; i++) {
 			const u8 *e = fst + i * 12;
 			u32 name = so_get_u32(e) & 0xFFFFFF, offset = so_get_u32(e + 4), len = so_get_u32(e + 8), n;
-			if (e[0] != 0 || count * 12 + name >= fst_size)
-				continue;	/* a directory */
+			u32 name_room = fst_size - count * 12;
+			if (e[0] != 0 || name >= name_room || strnlen(names + name, name_room - name) == name_room - name)
+				continue;
+#if defined(SO_WII_LOBBY) || defined(SO_WII_RANKED_LIVE)
+			/* The English Ranked CSS reads this through the disc interface.
+			 * The final read is rounded up to a 32-byte DMA length. */
+			if (!strcmp(names + name, "MnSlChr.usd") && len && len <= 0x400000) {
+				css_offset = offset;
+				css_size = (len + 31) & ~31u;
+			}
+#endif
+#ifdef SO_WII_ASYNC_CSS
+			if (len && len <= 0x80000 && offset <= ~0u - len - 31) {
+				for (n = 0; n < sizeof(ranked_files) / sizeof(ranked_files[0]); n++) {
+					u32 end = offset + ((len + 31) & ~31u);
+					if (strcmp(names + name, ranked_files[n]))
+						continue;
+					if (offset < ranked_begin)
+						ranked_begin = offset;
+					if (end > ranked_end)
+						ranked_end = end;
+					ranked_found |= 1u << n;
+					break;
+				}
+			}
+#endif
 			for (n = 0; n < sizeof(disc_files) / sizeof(disc_files[0]); n++) {
 				if (strcmp(names + name, disc_files[n]) != 0)
 					continue;
@@ -136,7 +187,7 @@ void so_files_preload(void)
 {
 	static const char *const order[] = {
 		"MnMaAll.usd", "MnExtAll.usd",
-#ifdef SO_WII_LOBBY
+#if defined(SO_WII_LOBBY) || defined(SO_WII_RANKED_LIVE)
 		/* Ranked stage preparation blocks audio while this archive loads.
 		 * Keep the archive ahead of the ordinary stage-select menu. */
 		"GameSetup_gui.dat",
@@ -175,6 +226,7 @@ int so_files_init(void)
 	char over[sizeof(so_client_config()->test_files_root) + 16];
 	int res;
 	file_count = 0;
+	css_offset = css_size = 0;
 	so_list_dir(SO_FILES_DIR, add_file, NULL);
 	if (root[0]) {
 		int before = file_count, n;
@@ -298,6 +350,58 @@ u32 so_files_size(const char *name)
 	return i < 0 ? 0 : files[i].size;
 }
 
+#if defined(SO_WII_LOBBY) && defined(SO_WII_REPORT_TLS)
+/* SlippiCSS 3.7.0 puts the Zelda/Sheik selector over Rumble. Place it
+ * beside Show Ping, adding 17.25 to the model X and all three cursor
+ * boundaries. The left edge shares -16.5 with another control, so point
+ * only its two relocations at the existing 0.75 constant. */
+static void place_selector(u8 *out, u32 size)
+{
+	if (size != 24143 || so_get_u32(out + 0x110) != 0x0600022e ||
+	    so_get_u32(out + 0x118) != 0x04000236 ||
+	    so_get_u32(out + 0x114) != 0xd64 || so_get_u32(out + 0x11c) != 0xd64 ||
+	    so_get_u32(out + 0x28c4) != 0xc1840000 || so_get_u32(out + 0x291c) != 0x3f400000 ||
+	    so_get_u32(out + 0x2914) != 0xc1000000 || so_get_u32(out + 0x2928) != 0xc1500000 ||
+	    so_get_u32(out + 0x292c) != 0xc1180000)
+		return;
+	so_put_u32(out + 0x2914, 0x41140000); /* model X = 9.25 */
+	so_put_u32(out + 0x114, 0xdbc);       /* left = 0.75 at 0x291c - 0x1b60 */
+	so_put_u32(out + 0x11c, 0xdbc);
+	so_put_u32(out + 0x2928, 0x40880000); /* split = 4.25 */
+	so_put_u32(out + 0x292c, 0x40f80000); /* right = 7.75 */
+}
+
+/* SlippiCSS 3.7.0 animates a late profile like a set result. A zero
+ * rating change then shows "result pending" even on first entry.
+ * Use the same previous minor scene byte as the CSS at file offset
+ * 0x26d0. Only skip the label on entry from the menu (previous minor 0).
+ * Patch the EXI copy, leaving the cached archive and SD file intact. */
+static void fix_initial_rank(u8 *out, u32 size)
+{
+	static const u32 original[] = {
+		0x88e8000b, 0x8948000c, 0x8928000d, 0x54e7c00e, 0x554a801e,
+		0x8908000e, 0x7d4a3b78, 0x5529402e, 0x7d295378, 0x7d094b78
+	};
+	static const u32 replacement[] = {
+		/* Assemble the same big-endian float at response +11 from two
+		 * aligned words, leaving six instructions for the scene check. */
+		0x81280008, 0x8148000c, /* lwz r9,8(r8); lwz r10,12(r8) */
+		0x5529c00e, 0x5149c23e, /* slwi r9,r9,24; rlwimi r9,r10,24,8,31 */
+		0x3ce08048, 0x88e79d34, /* lbz r7 from 0x80479d34 */
+		0x2c070000, 0x4082000c, /* cmpwi r7,0; bne 0x3048 (normal result) */
+		0x5527007f, 0x4182016c  /* ignore sign bit; +/-0 goes to cleanup at 0x31b0 */
+	};
+	if (size != 24143 || so_get_u32(out + 0x3054) != 0x418202b0 ||
+	    so_get_u32(out + 0x31b0) != 0x815e0000)
+		return;
+	for (unsigned i = 0; i < sizeof(original) / sizeof(original[0]); i++)
+		if (so_get_u32(out + 0x3020 + 4 * i) != original[i])
+			return;
+	for (unsigned i = 0; i < sizeof(replacement) / sizeof(replacement[0]); i++)
+		so_put_u32(out + 0x3020 + 4 * i, replacement[i]);
+}
+#endif
+
 u32 so_files_read(const char *name, u8 *out, u32 len)
 {
 	int i = find(name), got = -1, attempt;
@@ -307,14 +411,20 @@ u32 so_files_read(const char *name, u8 *out, u32 len)
 	want = len < files[i].size ? len : files[i].size;
 	if (files[i].data) {
 		memcpy(out, files[i].data, want);
-		return want;
+		got = (int)want;
 	}
-	for (attempt = 0; attempt < ATTEMPTS; attempt++) {
+	for (attempt = 0; !files[i].data && attempt < ATTEMPTS; attempt++) {
 		got = so_file_read_at(files[i].handle, 0, out, want, bounce, BOUNCE_SIZE);
 		if (got == (int)want)
 			break;
 		so_log("files: %s: read %d of %u bytes (attempt %d)", files[i].name, got, (unsigned)want, attempt + 1);
 	}
+#if defined(SO_WII_LOBBY) && defined(SO_WII_REPORT_TLS)
+	if (got == (int)files[i].size && !strcmp(name, "SlippiCSS.dat")) {
+		fix_initial_rank(out, want);
+		place_selector(out, want);
+	}
+#endif
 	return got < 0 ? 0 : (u32)got;
 }
 

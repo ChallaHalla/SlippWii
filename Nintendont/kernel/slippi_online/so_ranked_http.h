@@ -10,7 +10,8 @@ typedef int (*SoRankedHttpRead)(void *source, u32 offset, u8 *out, u32 size);
  * A NULL body and upload callback with size zero performs a GET.
  * The request body and reply buffer must not overlap.
  * Returns the HTTP status and replaces reply_size with the body length.
- * Returns -1 on transport, framing, or buffer errors. No redirects. */
+ * Returns a negative connection error, or -1 for other transport, framing,
+ * or buffer errors. No redirects. */
 int so_ranked_https(const char *host, u32 addr, u16 port, const u8 *test_root, const char *path,
 	const u8 *body, SoRankedHttpRead upload, void *source, u32 size,
 	u8 *reply, u32 *reply_size, volatile int *cancel);

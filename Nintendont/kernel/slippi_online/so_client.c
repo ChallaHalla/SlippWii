@@ -24,6 +24,9 @@
 #include "so_ranked_http.h"
 #include "so_ranked_report.h"
 #include "so_ranked_upload.h"
+#ifdef SO_WII_ASYNC_CSS
+#include "syscalls.h"
+#endif
 #endif
 #endif
 #include "string.h"
@@ -529,16 +532,60 @@ typedef struct {
 } LabResults;
 static LabResults *lab_results;
 
-#ifdef SO_WII_RANKED_LIVE
+#ifdef SO_WII_ASYNC_CSS
+/* The Wii can be waiting on the filesystem while HTTPS is doing CPU work.
+ * Give DI and disc prefetch priority over HTTPS. */
+#define RANKED_HTTPS_PRIORITY 0x44
+static int ranked_lower_priority(void)
+{
+	int normal = c.config.online_net_priority ? c.config.online_net_priority : NET_THREAD_PRIORITY;
+	if (normal <= RANKED_HTTPS_PRIORITY)
+		return 0;
+	int rc = thread_set_priority((s32)thread_get_id(), RANKED_HTTPS_PRIORITY);
+	if (rc < 0) {
+		so_log("ranked: could not lower HTTPS priority (%d)", rc);
+		return 0;
+	}
+	return normal;
+}
+
+static void ranked_restore_priority(int normal)
+{
+	if (normal) {
+		int rc = thread_set_priority((s32)thread_get_id(), normal);
+		if (rc < 0)
+			so_log("ranked: could not restore network priority (%d)", rc);
+	}
+}
+#endif
+
+#ifdef SO_WII_REPORT_TLS
 static SoMmRank profile_rank;
 static u8 profile_status; /* 0 waiting, 1 fetched, 2 error */
 static int profile_requested;
+#ifdef SO_WII_ASYNC_CSS
+#define PROFILE_PROBE_DELAY_MS 3000
+static u32 profile_probe_at;
+static int profile_probe_scheduled;
+#endif
+#ifndef SO_WII_RANKED_LIVE
+static u32 profile_retry_at;
+static unsigned profile_attempts;
+#endif
 
 void so_client_rank_profile(u8 reply[16])
 {
 	so_mutex_lock(&c.lock);
-	if (!profile_status)
+	if (!profile_status) {
+#ifdef SO_WII_ASYNC_CSS
+		/* Separate the first profile handshake from character-select entry. */
+		if (!profile_probe_scheduled) {
+			profile_probe_at = so_time_ms() + PROFILE_PROBE_DELAY_MS;
+			profile_probe_scheduled = 1;
+		}
+#endif
 		profile_requested = 1;
+	}
 	so_mm_pack_profile_rank(reply, &profile_rank, profile_status);
 	so_mutex_unlock(&c.lock);
 }
@@ -547,16 +594,36 @@ static void read_rank_profile(void)
 {
 	so_mutex_lock(&c.lock);
 	if (!profile_requested || c.state != SO_CLIENT_IDLE || c.search_requested ||
-	    so_mmws_busy() || (lab_results && lab_results->sealed)) {
+	    so_mmws_busy() || (lab_results && lab_results->sealed)
+#ifdef SO_WII_ASYNC_CSS
+	    || (profile_probe_scheduled && (s32)(so_time_ms() - profile_probe_at) < 0)
+#endif
+#ifndef SO_WII_RANKED_LIVE
+	    || (profile_attempts && (s32)(so_time_ms() - profile_retry_at) < 0)
+#endif
+	    ) {
 		so_mutex_unlock(&c.lock);
 		return;
 	}
 	profile_requested = 0;
 	so_mutex_unlock(&c.lock);
+	u32 started = so_time_ms();
+#ifdef SO_WII_ASYNC_CSS
+	so_log("ranked: profile request started");
+#endif
+#ifdef SO_WII_RANKED_LIVE
 	const char *host = "users-rest-dot-slippi.uc.r.appspot.com";
+	const u16 port = 443;
+	const u8 *trust = NULL;
+#else
+	static const u8 trust[] = { LAB_REPORT_ROOT };
+	const char *host = "ranked-lab.local";
+	const u16 port = 43182;
+#endif
 	char path[128];
 	const char *uid = c.user.uid;
 	u8 status = 2;
+	int http = -1;
 	u32 addr, size = 4096;
 	SoMmRank rank = {0};
 	u8 *reply = NULL;
@@ -565,23 +632,50 @@ static void read_rank_profile(void)
 		      (*p >= '0' && *p <= '9') || *p == '_' || *p == '-'))
 			goto done;
 	}
-	if (!*uid || so_resolve(host, &addr) < 0)
+	if (!*uid)
+		goto done;
+#ifdef SO_WII_RANKED_LIVE
+	if (so_resolve(host, &addr) < 0)
+#else
+	if (so_parse_ipv4(LAB_REPORT_HOST, &addr) < 0)
+#endif
 		goto done;
 	int len = so_snprintf(path, sizeof(path), "/user/%s?additionalFields=rank", uid);
 	reply = so_malloc(size);
-	if (reply && len > 0 && len < (int)sizeof(path) &&
-	    so_ranked_https(host, addr, 443, NULL, path, NULL, NULL, NULL, 0,
-		reply, &size, NULL) == 200 &&
-	    !so_mm_parse_profile_rank((char *)reply, size, uid, &rank))
-		status = 1;
+	if (reply && len > 0 && len < (int)sizeof(path)) {
+#ifdef SO_WII_ASYNC_CSS
+		int normal = ranked_lower_priority();
+#endif
+		http = so_ranked_https(host, addr, port, trust, path, NULL, NULL, NULL, 0,
+			reply, &size, NULL);
+#ifdef SO_WII_ASYNC_CSS
+		ranked_restore_priority(normal);
+#endif
+		if (http == 200 && !so_mm_parse_profile_rank((char *)reply, size, uid, &rank))
+			status = 1;
+	}
 done:
 	if (reply)
 		so_free(reply);
+#ifndef SO_WII_RANKED_LIVE
+	/* Keep the fixture's rank pending through a transient IOS network error. */
+	if (http < 0 && ++profile_attempts < 3) {
+		so_mutex_lock(&c.lock);
+		profile_retry_at = so_time_ms() + 1000;
+		profile_requested = 1;
+		so_mutex_unlock(&c.lock);
+		so_log("ranked: lab profile connection failed (%d), retrying", http);
+		return;
+	}
+	profile_attempts = 0;
+#endif
 	so_mutex_lock(&c.lock);
 	profile_rank = rank;
 	profile_status = status;
 	profile_requested = 0;
 	so_mutex_unlock(&c.lock);
+	so_log("ranked: profile request finished in %u ms (status %u), HTTP result %d",
+		(unsigned)(so_time_ms() - started), (unsigned)status, http);
 }
 #endif
 
@@ -666,8 +760,14 @@ static int submit_lab_event(u32 addr)
 	}
 #endif
 	if (size > 0) {
+#ifdef SO_WII_ASYNC_CSS
+		int normal = ranked_lower_priority();
+#endif
 		int http = so_ranked_https(hostname, addr, port, trust, "/graphql",
 			(u8 *)body, NULL, NULL, size, reply, &reply_size, NULL);
+#ifdef SO_WII_ASYNC_CSS
+		ranked_restore_priority(normal);
+#endif
 		char upload[1536];
 		if (http == 200 && so_ranked_report_ack((char *)reply, reply_size, game, upload, sizeof(upload)) == 1) {
 			if (upload[0]) {
@@ -738,7 +838,7 @@ static void submit_lab_results(void)
 	if (!rc || lab_results->attempts == 3) {
 		so_mutex_lock(&c.lock);
 		memset(lab_results, 0, sizeof(*lab_results));
-#ifdef SO_WII_RANKED_LIVE
+#ifdef SO_WII_REPORT_TLS
 		if (!rc) {
 			profile_status = 0;
 			profile_requested = 1;
@@ -816,7 +916,7 @@ static u32 NetworkThread(void *unused)
 
 #ifdef SO_WII_LOBBY
 		submit_lab_results();
-#ifdef SO_WII_RANKED_LIVE
+#ifdef SO_WII_REPORT_TLS
 		read_rank_profile();
 #endif
 #endif

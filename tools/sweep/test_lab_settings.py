@@ -76,12 +76,14 @@ def check_layout(path):
             (-32, y + 65),
         ]
         c.mem_write(0x804C20C4, struct.pack(">I", 256))
-        # The final two clicks target the old switches underneath the badge.
+        # In Ranked, clicks on the selector and badge must leave settings alone.
         for x, cy, req in [
             (-104, y + 41, (220, 255)),
             (-48, y + 41, (220, 1)),
             (-98, y + 86, (219, 0)),
             (-18, y + 86, (239, 0)),
+            (72, 215, None),   # Zelda
+            (107, 215, None),  # Sheik
             (-98, 151, None),
             (-18, 151, None),
         ]:
