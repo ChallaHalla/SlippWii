@@ -1,5 +1,26 @@
 # Towards Ranked
 
+Use `online-works` as the base branch for Ranked feature work on this fork.
+
+## Wii stage selection after game 1
+
+Both production Ranked builds flush the destination before the EXI read
+of the 1,046,369-byte stage menu archive. The check uses transfer size,
+so another read of the same length also gets the flush. The ordinary
+release boot codes stay unchanged.
+
+On the Wii, after a Battlefield loss, the same texture loaded with
+repeat bytes 32/32 hex before game 1 and 00/00 on counterpick. With
+the flush and Lab logging, two sets completed three counterpicks with
+the expected texture values. One set repeated the original opening
+strikes. The logs do not identify the writer. Verify on hardware without
+the probes, including a bot-first private set with Falco losing to Mario
+on Battlefield after striking Dream Land and Yoshi's Story.
+
+Run `python tools/test_ranked_stage_flush.py` with Unicorn installed to
+check the patched PowerPC loop. This counts cache instructions and
+does not model the Wii's CPU cache.
+
 ## Production integration on this fork
 
 Contributors can develop and test Ranked directly against Slippi's production services

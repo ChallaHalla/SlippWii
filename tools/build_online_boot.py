@@ -39,6 +39,7 @@ Nintendont installs in Melee for Slippi Online (kernel/Patch.c).
 
     python tools/build_online_boot.py
 """
+import hashlib
 import struct
 import subprocess
 import tempfile
@@ -120,6 +121,31 @@ def poke(address, word):
     return struct.pack('>II', 0x04000000 | (address & 0x01FFFFFF), word)
 
 
+def flush_ranked_stage_read(boot):
+    """Run the existing write-back loop before the pinned GameSetup_gui.dat DMA.
+
+    On Wii the counterpick texture at archive offset 0xbfd04 loaded as
+    0000 instead of 3232 after Battlefield. A dirty PPC line written back
+    during the ARM copy could undo that copy before the normal read invalidate.
+    """
+    header = struct.pack(">II", 0xC20055F0, 44)
+    if boot.count(header) != 1:
+        raise ValueError("Expected one EXITransferBuffer hook")
+    pos = boot.index(header)
+    body = pos + len(header)
+    # Verify the entire pinned routine before changing its branch offsets.
+    digest = hashlib.sha256(boot[pos:body + 44 * 8]).hexdigest()
+    if digest != "edf13747be259ffaa584bc46415b934b3a490d7a8b9e72c1cf3c86e8832c368a":
+        raise ValueError("Recheck the Ranked preflush against this EXITransferBuffer revision")
+    # r29 holds the transfer length. At +0x30, r0 is scratch after
+    # OSDisableInterrupts. For 1,046,369 bytes branch past the mode check
+    # into dcbf/sync/isync. All other sizes retain the original mode check.
+    # xoris r0,r29,0xf / cmplwi r0,0xf761 / beq +16 / nop
+    extra = bytes.fromhex("6fa0000f 2800f761 41820010 60000000")
+    insert = body + 0x30
+    return boot[:body - 4] + struct.pack(">I", 46) + boot[body:insert] + extra + boot[insert:]
+
+
 def main():
     boot = BOOTLOADER.read_bytes()
     if boot[:8] != GCT_HEADER or boot[-8:] != GCT_FOOTER:
@@ -171,6 +197,8 @@ def main():
                          'switched to (tools/slippi_version.py)')
     ap.add_argument('--test-exit', action='store_true',
                     help="tests: tools/ppc/exit.s also counts retraces and can hang on the kernel's word")
+    ap.add_argument('--ranked-stage-flush', action='store_true',
+                    help='flush the stage menu destination before the Wii EXI read')
     ap.add_argument('--show-ranked', action='store_true',
                     help='tests: the Online Play menu shows Ranked (the list with six options; the kernel '
                          'still refuses a Ranked search)')
@@ -180,6 +208,8 @@ def main():
                     help="tests: HSD's frame buffer wait as the game has it (without tools/ppc/xfb_wait.s), so the "
                          "visual buffer fix of Slippi's codes sets its own flag: offline timing only")
     args = ap.parse_args()
+    if args.ranked_stage_flush:
+        boot = flush_ranked_stage_read(boot)
     args.next = args.next or slippi_version.next_release()
     args.rollback = not args.no_rollback
     if args.perf and args.rollback:
